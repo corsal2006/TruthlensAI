@@ -77,6 +77,19 @@ ALLOWED_ORIGINS = [
     "http://localhost:4173",
     "http://127.0.0.1:4173",
 ]
+extra_origins = os.environ.get("TRUTHLENS_ALLOWED_ORIGINS", "")
+if not extra_origins:
+    _env_file = Path(__file__).resolve().parent / ".env"
+    if _env_file.exists():
+        for _line in _env_file.read_text(encoding="utf-8", errors="ignore").splitlines():
+            if _line.strip().startswith("TRUTHLENS_ALLOWED_ORIGINS="):
+                extra_origins = _line.split("=", 1)[1].strip().strip('"').strip("'")
+                break
+ALLOWED_ORIGINS.extend(
+    origin.strip().rstrip("/")
+    for origin in extra_origins.split(",")
+    if origin.strip()
+)
 
 app.add_middleware(
     CORSMiddleware,
