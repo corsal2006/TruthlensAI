@@ -1,6 +1,10 @@
 """
 FastAPI Backend for TruthLens AI Explainable Multimodal Misinformation Detector.
 Endpoints:
+  GET  /
+  GET  /health
+  GET  /docs
+  GET  /openapi.json
   GET  /api/v1/health
   GET  /api/v1/metrics
   POST /api/v1/analyze/text
@@ -112,6 +116,19 @@ _RATE_BUCKETS: dict[str, deque[float]] = defaultdict(deque)
 RATE_LIMIT_WINDOW_SEC = 60.0
 RATE_LIMIT_MAX_REQ = int(os.environ.get("SATYACHECK_RATE_LIMIT", "180"))
 
+_DOCS_CSP = (
+    "default-src 'self'; "
+    "script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; "
+    "style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net https://fonts.googleapis.com; "
+    "font-src 'self' data: https://fonts.gstatic.com https://cdn.jsdelivr.net; "
+    "img-src 'self' data: https://fastapi.tiangolo.com https://cdn.jsdelivr.net; "
+    "connect-src 'self'; "
+    "worker-src 'self' blob:; "
+    "object-src 'none'; "
+    "base-uri 'self'; "
+    "frame-ancestors 'none'"
+)
+
 
 @app.middleware("http")
 async def _security_and_rate_limit(request: Request, call_next):
@@ -140,7 +157,14 @@ async def _security_and_rate_limit(request: Request, call_next):
     response.headers["X-Frame-Options"] = "DENY"
     response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
     response.headers["Permissions-Policy"] = "camera=(), geolocation=()"
-    response.headers["Content-Security-Policy"] = "default-src 'none'; frame-ancestors 'none'"
+
+    path = request.url.path
+    if path in ("/docs", "/docs/oauth2-redirect", "/redoc"):
+        response.headers["Content-Security-Policy"] = _DOCS_CSP
+    elif path in ("/openapi.json", "/", "/health"):
+        response.headers["Content-Security-Policy"] = "frame-ancestors 'none'"
+    else:
+        response.headers["Content-Security-Policy"] = "default-src 'none'; frame-ancestors 'none'"
     return response
 
 
@@ -189,8 +213,7 @@ class LinkRequest(BaseModel):
     uiLanguage: Optional[str] = "en"
 
 
-@app.get("/api/v1/health")
-def health() -> dict:
+def _build_health_payload() -> dict:
     get_text_engine()
     get_link_engine()
     get_haar_face_cascade()
@@ -201,6 +224,31 @@ def health() -> dict:
         "haarCascadeLoaded": True,
         "models": get_media_model_status(),
     }
+
+
+@app.get("/")
+def root() -> dict:
+    return {
+        "service": app.title,
+        "version": app.version,
+        "status": "ok",
+        "docs": app.docs_url,
+        "redoc": app.redoc_url,
+        "openapi": app.openapi_url,
+        "health": "/health",
+        "apiHealth": "/api/v1/health",
+        "metrics": "/api/v1/metrics",
+    }
+
+
+@app.get("/health")
+def root_health() -> dict:
+    return _build_health_payload()
+
+
+@app.get("/api/v1/health")
+def health() -> dict:
+    return _build_health_payload()
 
 
 @app.get("/api/v1/metrics")
