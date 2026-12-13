@@ -150,6 +150,13 @@ npm run lint
 npm run build
 ```
 
+### 5. Deploy on Vercel
+
+`vercel.json` is pre-configured for the Vite React SPA (`buildCommand`, `outputDirectory: "dist"`, SPA client-side route rewrites, and MP4 video streaming headers).
+
+1. Import **`corsal2006/TruthlensAI`** into Vercel (framework preset: **Vite**).
+2. *(Optional)* Add an Environment Variable **`VITE_API_BASE_URL`** pointing to your hosted FastAPI backend URL (e.g., `https://your-fastapi-host.example.com`) so all multimodal PyTorch/Groq endpoints run live. When omitted in production, TruthLens AI seamlessly runs browser heuristic verification.
+
 ---
 
 ## FastAPI Endpoints

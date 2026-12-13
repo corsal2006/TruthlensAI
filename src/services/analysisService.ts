@@ -12,7 +12,14 @@ import type {
   UILanguage,
 } from '../types/satyacheck';
 
-export const API_BASE_URL = 'http://127.0.0.1:8000';
+const configuredApiUrl = (import.meta.env.VITE_API_BASE_URL as string | undefined)?.trim();
+export const API_BASE_URL = (
+  configuredApiUrl ||
+  (typeof window !== 'undefined' &&
+  (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1')
+    ? 'http://127.0.0.1:8000'
+    : '')
+).replace(/\/$/, '');
 
 export interface SampleForward {
   id: string;
@@ -149,6 +156,7 @@ export const LEARN_ITEMS: LearnItem[] = LEARN_CATALOG.en;
 export { getLearnItems } from '../data/learnCatalog';
 
 export async function checkBackendHealth(): Promise<boolean> {
+  if (!API_BASE_URL) return false;
   try {
     const res = await fetch(`${API_BASE_URL}/api/v1/health`, {
       signal: AbortSignal.timeout(1500),
@@ -160,6 +168,7 @@ export async function checkBackendHealth(): Promise<boolean> {
 }
 
 export async function fetchBenchmarkMetrics(): Promise<BenchmarkReport | null> {
+  if (!API_BASE_URL) return null;
   try {
     const res = await fetch(`${API_BASE_URL}/api/v1/metrics`, {
       signal: AbortSignal.timeout(2000),
@@ -353,6 +362,10 @@ export async function analyzeSubmission(
 
   const stages = stageMapByLang[uiLang][input.modality];
   onStageChange?.(stages[0]);
+
+  if (!API_BASE_URL) {
+    return analyzeLocalFallback(input, onStageChange);
+  }
 
   try {
     let response: Response;
