@@ -37,6 +37,7 @@ from pydantic import BaseModel
 import cv2
 
 from backend.ml.groq_verifier import verify_with_groq_and_live_news
+import backend.ml.link_analyzer as link_module
 from backend.ml.link_analyzer import get_link_engine
 from backend.ml.media_forensics import (
     analyze_audio_bytes,
@@ -45,7 +46,8 @@ from backend.ml.media_forensics import (
     get_media_model_status,
     warmup_media_models,
 )
-from backend.ml.neural_arch import get_haar_face_cascade
+from backend.ml.neural_arch import CHECKPOINT_DIR, get_haar_face_cascade
+import backend.ml.text_model as text_module
 from backend.ml.text_model import get_text_engine
 from backend.ml.xai import (
     build_evidence_factor,
@@ -213,17 +215,29 @@ class LinkRequest(BaseModel):
     uiLanguage: Optional[str] = "en"
 
 
-def _build_health_payload() -> dict:
-    get_text_engine()
-    get_link_engine()
-    get_haar_face_cascade()
-    return {
+def _build_health_payload(*, include_models: bool = False) -> dict:
+    text_warm = text_module._singleton is not None
+    link_warm = link_module._link_engine is not None
+    text_ckpt = (
+        (CHECKPOINT_DIR / "text_mlp.pt").exists()
+        or (CHECKPOINT_DIR / "text_lite_mlp.pt").exists()
+    )
+    link_ckpt = (CHECKPOINT_DIR / "link_net.pt").exists() and (
+        (CHECKPOINT_DIR / "link_artifacts.pkl").exists()
+        or (CHECKPOINT_DIR / "link_artifacts.pkl.gz").exists()
+    )
+    payload: dict = {
         "status": "ok",
         "engine": "TruthLensAI-XAI-PyTorch-Groq-LiveNews",
         "opencvVersion": getattr(cv2, "__version__", "unknown"),
-        "haarCascadeLoaded": True,
-        "models": get_media_model_status(),
+        "textNeural": bool(text_module._singleton.artifacts.using_neural_checkpoint if text_warm else text_ckpt),
+        "linkNeural": bool(link_module._link_engine.using_neural_checkpoint if link_warm else link_ckpt),
+        "textEngineWarmed": text_warm,
+        "linkEngineWarmed": link_warm,
     }
+    if include_models:
+        payload["models"] = get_media_model_status()
+    return payload
 
 
 @app.get("/")
@@ -237,18 +251,27 @@ def root() -> dict:
         "openapi": app.openapi_url,
         "health": "/health",
         "apiHealth": "/api/v1/health",
+        "readiness": "/api/v1/readiness",
         "metrics": "/api/v1/metrics",
     }
 
 
 @app.get("/health")
 def root_health() -> dict:
-    return _build_health_payload()
+    return _build_health_payload(include_models=False)
 
 
 @app.get("/api/v1/health")
 def health() -> dict:
-    return _build_health_payload()
+    return _build_health_payload(include_models=True)
+
+
+@app.get("/api/v1/readiness")
+def readiness() -> dict:
+    return {
+        **_build_health_payload(include_models=True),
+        "haarCascadePresent": bool(getattr(cv2, "data", None) and os.path.exists(cv2.data.haarcascades + "haarcascade_frontalface_default.xml")),
+    }
 
 
 @app.get("/api/v1/metrics")
@@ -541,7 +564,11 @@ async def analyze_image(
     vit_note = (
         f"Neural AI image detector scored {round(img_meta['deepfakeVitProb'] * 100, 1)}% synthetic likelihood; "
         if img_meta.get("deepfakeVitProb") is not None
-        else ""
+        else (
+            "[Neural Deepfake Detector Unavailable on 512MB Tier — Inconclusive] "
+            if img_meta.get("neuralUnavailableInconclusive")
+            else ""
+        )
     )
     local_explanation = (
         f"{vit_note}Compression hotspot ratio = {img_meta.get('hotspotRatio', 'N/A')}x, texture detail var = {img_meta.get('laplacianVariance', 'N/A')}."
@@ -549,23 +576,28 @@ async def analyze_image(
         + (f" Extracted OCR text ({text_res['language']}) scored {text_res['riskScore']}%." if ocr_text and text_res else "")
     )
     has_img_nn = img_meta.get("deepfakeVitProb") is not None
+    img_unavailable = bool(img_meta.get("neuralUnavailableInconclusive"))
     base_summary = {
         "primaryEngine": (
-            ("Multi-Backbone Deepfake Net + JPEG ELA" if has_img_nn else "OpenCV ELA + 2D-FFT + Haar Face Forensics")
+            ("Multi-Backbone Deepfake Net + JPEG ELA" if has_img_nn else "OpenCV ELA + 2D-FFT + Haar Face Forensics (Neural Unavailable)")
             + (" + Indic OCR" if ocr_text else "")
         ),
         "secondaryModels": list(img_meta.get("modelsUsed", [])) + (["PyTorch ResidualMLP Text Engine"] if text_res else []),
         "fusionFormula": (
             "Visual Deepfake & Tampering Calibration"
             if norm_suite == "deepfake" and has_img_nn
-            else "Optical ELA + 2D-FFT + Haar Face Forensics"
+            else "Neural Vision Unavailable — Heuristic ELA & Spectral Forensics Only"
             if norm_suite == "deepfake"
             else (
                 "60% Max(Visual, OCR-Text) + 40% Mean(Visual, OCR-Text)"
                 if text_res
-                else ("Vision Deepfake Net + ELA Splice + Texture" if has_img_nn else "OpenCV ELA + 2D-FFT Spectral Forensics")
+                else ("Vision Deepfake Net + ELA Splice + Texture" if has_img_nn else "OpenCV ELA + 2D-FFT Spectral Forensics (Neural Unavailable)")
             )
         ),
+        "neuralModelAvailable": has_img_nn or bool(text_res and norm_suite == "verify_news" and not has_face_deepfake),
+        "neuralStatus": img_meta.get("neuralStatus", "unavailable"),
+        "neuralUnavailableInconclusive": img_unavailable and norm_suite == "deepfake",
+        "unavailableReason": img_meta.get("unavailableReason"),
         "inferenceMs": img_meta.get("inferenceMs", 0),
     }
 
@@ -589,7 +621,11 @@ async def analyze_image(
         else None
     )
 
-    base_conf = max(80, text_res["confidence"] if text_res and norm_suite != "deepfake" else round(max(76.0, abs(local_fused - 50) * 1.8)))
+    base_conf = (
+        38
+        if (img_unavailable and norm_suite == "deepfake")
+        else max(80, text_res["confidence"] if text_res and norm_suite != "deepfake" else round(max(76.0, abs(local_fused - 50) * 1.8)))
+    )
     fused_score, conf, explanation, factors, summary, live_payload = fuse_with_live_verification(
         local_score=local_fused,
         local_explanation=local_explanation,
@@ -626,6 +662,10 @@ async def analyze_image(
         "perModelScores": img_meta.get("perModelScores", {}),
         "fftSpectralSlope": img_meta.get("fftSpectralSlope"),
         "rgbNoiseCorr": img_meta.get("rgbNoiseCorr"),
+        "neuralModelAvailable": img_meta.get("neuralModelAvailable", False),
+        "neuralStatus": img_meta.get("neuralStatus", "unavailable"),
+        "neuralUnavailableInconclusive": img_unavailable and norm_suite == "deepfake",
+        "unavailableReason": img_meta.get("unavailableReason"),
     }
     human_proofs = build_human_proofs(
         modality="image",
@@ -727,7 +767,15 @@ async def analyze_audio(
     wav2vec_note = (
         f"AudioSpoofNet + Wav2Vec2-LA predicted {round(audio_meta['deepfakeWav2VecProb'] * 100, 1)}% synthetic voice risk; "
         if audio_meta.get("deepfakeWav2VecProb") is not None
-        else ""
+        else (
+            f"AudioLFCCNet (88-dim LFCC ResidualMLP + LR) predicted {round(audio_meta['audioLfccProb'] * 100, 1)}% synthetic voice risk; "
+            if audio_meta.get("audioLfccProb") is not None
+            else (
+                "[Neural Audio Detector Unavailable — Inconclusive] "
+                if audio_meta.get("neuralUnavailableInconclusive")
+                else ""
+            )
+        )
     )
     local_explanation = (
         f"{wav2vec_note}Spectral flatness = {audio_meta.get('spectralFlatness')}, ZCR jitter = {audio_meta.get('zcrStd')} "
@@ -737,16 +785,27 @@ async def analyze_audio(
     audio_name = file.filename if file and file.filename else "Audio clip"
     display_text = combined_text or f"[Acoustic deepfake inspection on {audio_name} — no intelligible speech transcript]"
 
-    has_aud_nn = audio_meta.get("deepfakeWav2VecProb") is not None
-    aud_core_label = "PyTorch AudioSpoofNet + Wav2Vec2-LA" if has_aud_nn else "Acoustic 88-dim LFCC & Spectral DSP"
+    has_w2v_nn = audio_meta.get("deepfakeWav2VecProb") is not None
+    has_lfcc_nn = audio_meta.get("audioLfccProb") is not None
+    has_aud_nn = has_w2v_nn or has_lfcc_nn
+    aud_unavailable = bool(audio_meta.get("neuralUnavailableInconclusive"))
+    aud_core_label = (
+        "PyTorch AudioSpoofNet + Wav2Vec2-LA"
+        if has_w2v_nn
+        else ("PyTorch AudioLFCCNet (88-dim LFCC ResidualMLP + LR)" if has_lfcc_nn else "Acoustic LFCC DSP (Neural Unavailable)")
+    )
     base_summary = {
         "primaryEngine": f"{aud_core_label} + Groq Whisper ASR" if whisper_text else aud_core_label,
         "secondaryModels": list(audio_meta.get("modelsUsed", [])) + (["PyTorch ResidualMLP Transcript Check"] if text_res else []),
         "fusionFormula": (
-            (f"{aud_core_label} + LFCC/ZCR Voice Clone Calibration" if has_aud_nn else "Acoustic LFCC + ZCR & Spectral Flatness DSP")
+            (f"{aud_core_label} + LFCC/ZCR Voice Clone Calibration" if has_aud_nn else "Acoustic LFCC + ZCR DSP (Neural Unavailable)")
             if norm_suite == "fake_audio"
             else (f"65% Max(Audio, Transcript) + 35% Min(Audio, Transcript)" if text_res else f"{aud_core_label} + LFCC/ZCR DSP")
         ),
+        "neuralModelAvailable": has_aud_nn,
+        "neuralStatus": audio_meta.get("neuralStatus", "unavailable"),
+        "neuralUnavailableInconclusive": aud_unavailable,
+        "unavailableReason": audio_meta.get("unavailableReason"),
         "inferenceMs": audio_meta.get("inferenceMs", 0),
     }
 
@@ -759,14 +818,17 @@ async def analyze_audio(
             modality="audio",
             language=text_res["language"] if text_res else "English",
             local_risk_score=local_fused,
-            forensics_context=f"Acoustic deepfake risk={audio_score}%, AudioSpoofNet probability={audio_meta.get('deepfakeWav2VecProb')}, duration={audio_meta.get('audioDurationSec')}s.",
+            forensics_context=(
+                f"Acoustic deepfake risk={audio_score}%, neural prob={audio_meta.get('deepfakeWav2VecProb') or audio_meta.get('audioLfccProb')}, "
+                f"duration={audio_meta.get('audioDurationSec')}s."
+            ),
             ui_language=req_lang,
         )
         if combined_text and (norm_suite != "fake_audio" or audio_score is None)
         else None
     )
 
-    base_conf = max(80, round(max(78.0, abs(local_fused - 50) * 1.85)))
+    base_conf = 38 if aud_unavailable else max(80, round(max(78.0, abs(local_fused - 50) * 1.85)))
     fused_score, conf, explanation, factors, summary, live_payload = fuse_with_live_verification(
         local_score=local_fused,
         local_explanation=local_explanation,
@@ -786,10 +848,15 @@ async def analyze_audio(
     }
     forensics_payload = {
         "audioWav2VecProb": audio_meta.get("deepfakeWav2VecProb"),
+        "audioLfccProb": audio_meta.get("audioLfccProb"),
         "spectralFlatness": audio_meta.get("spectralFlatness"),
         "zcrStd": audio_meta.get("zcrStd"),
         "audioDurationSec": audio_meta.get("audioDurationSec"),
         "audioTranscript": whisper_text,
+        "neuralModelAvailable": has_aud_nn,
+        "neuralStatus": audio_meta.get("neuralStatus", "unavailable"),
+        "neuralUnavailableInconclusive": aud_unavailable,
+        "unavailableReason": audio_meta.get("unavailableReason"),
     }
     human_proofs = build_human_proofs(
         modality="audio",
@@ -943,6 +1010,7 @@ async def analyze_video(
     display_text = combined_text or f"[Multimodal video inspection on {video_name} — no spoken transcript or screen text]"
 
     has_vid_nn = vid_meta.get("deepfakeVitProb") is not None
+    vid_unavailable = bool(vid_meta.get("neuralUnavailableInconclusive"))
     base_summary = {
         "primaryEngine": (
             "News Video OCR + Groq Whisper ASR + Live News + Deepfake Check"
@@ -950,15 +1018,19 @@ async def analyze_video(
             else (
                 "Deepfake Vision Net + Temporal Flicker + Audio Forensics"
                 if has_vid_nn
-                else "OpenCV Temporal Flicker + Haar Face Mesh + Audio DSP"
+                else "OpenCV Temporal Flicker + Haar Face Mesh + Audio Forensics (Vision Neural Unavailable)"
             )
         ),
         "secondaryModels": list(vid_meta.get("modelsUsed", [])) + (["PyTorch ResidualMLP Claim Check"] if text_res else []),
         "fusionFormula": (
-            ("Keyframe Deepfake + Temporal Disparity + Audio Track Calibration" if has_vid_nn else "OpenCV Temporal Disparity + Sharpness Ratio + Audio DSP")
+            ("Keyframe Deepfake + Temporal Disparity + Audio Track Calibration" if has_vid_nn else "Neural Vision Unavailable — Temporal Disparity + Sharpness Ratio + Audio Track")
             if norm_suite == "deepfake"
             else ("65% Max(Video+Audio, OCR+Speech+Text) + 35% Min" if text_res else "Vision + Temporal Disparity + Audio Track")
         ),
+        "neuralModelAvailable": has_vid_nn or bool(text_res and norm_suite == "verify_news" and not has_video_tamper),
+        "neuralStatus": vid_meta.get("neuralStatus", "unavailable"),
+        "neuralUnavailableInconclusive": vid_unavailable and norm_suite == "deepfake",
+        "unavailableReason": vid_meta.get("unavailableReason"),
         "inferenceMs": vid_meta.get("inferenceMs", 0),
     }
 
@@ -983,7 +1055,11 @@ async def analyze_video(
         else None
     )
 
-    base_conf = max(80, text_res["confidence"] if text_res and norm_suite == "verify_news" else round(max(78.0, abs(local_fused - 50) * 1.8)))
+    base_conf = (
+        38
+        if (vid_unavailable and norm_suite == "deepfake")
+        else max(80, text_res["confidence"] if text_res and norm_suite == "verify_news" else round(max(78.0, abs(local_fused - 50) * 1.8)))
+    )
     fused_score, conf, explanation, factors, summary, live_payload = fuse_with_live_verification(
         local_score=local_fused,
         local_explanation=local_explanation,
@@ -1018,6 +1094,10 @@ async def analyze_video(
         "videoFramesSampled": vid_meta.get("videoFramesSampled"),
         "ocrText": video_ocr,
         "audioTranscript": video_transcript,
+        "neuralModelAvailable": vid_meta.get("neuralModelAvailable", False),
+        "neuralStatus": vid_meta.get("neuralStatus", "unavailable"),
+        "neuralUnavailableInconclusive": vid_unavailable and norm_suite == "deepfake",
+        "unavailableReason": vid_meta.get("unavailableReason"),
     }
     human_proofs = build_human_proofs(
         modality="video",

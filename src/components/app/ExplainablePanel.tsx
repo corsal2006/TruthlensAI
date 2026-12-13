@@ -449,6 +449,16 @@ export function ExplainablePanel({ result, compact = false }: ExplainablePanelPr
                   {rCopy.audioNetLabel}: {(forensics.audioWav2VecProb * 100).toFixed(1)}%
                 </span>
               )}
+              {typeof forensics.audioLfccProb === 'number' && (
+                <span className="rounded-full bg-slate-100 dark:bg-[#2a2a2a] border border-[var(--gpt-border)] px-3 py-1 font-mono font-semibold text-slate-800 dark:text-slate-100">
+                  AudioLFCCNet: {(forensics.audioLfccProb * 100).toFixed(1)}%
+                </span>
+              )}
+              {forensics.neuralUnavailableInconclusive && (
+                <span className="rounded-full bg-amber-50 dark:bg-amber-500/15 border border-amber-300 dark:border-amber-400/35 px-3 py-1 font-mono font-semibold text-amber-800 dark:text-amber-300">
+                  Neural Detector: Unavailable (Heuristic Only)
+                </span>
+              )}
               {typeof forensics.elaHotspotRatio === 'number' && (
                 <span className="rounded-full bg-slate-100 dark:bg-[#2a2a2a] border border-[var(--gpt-border)] px-3 py-1 font-mono text-slate-700 dark:text-slate-200">
                   {rCopy.elaHotspotLabel}: {forensics.elaHotspotRatio}x

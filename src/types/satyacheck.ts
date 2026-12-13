@@ -67,6 +67,10 @@ export interface ModelSummary {
   secondaryModels: string[];
   fusionFormula: string;
   inferenceMs?: number;
+  neuralModelAvailable?: boolean;
+  neuralStatus?: string;
+  neuralUnavailableInconclusive?: boolean;
+  unavailableReason?: string | null;
 }
 
 export interface MatchedFactCheck {
@@ -120,6 +124,11 @@ export interface ForensicsArtifacts {
   laplacianVariance?: number;
   deepfakeVitProb?: number | null;
   audioWav2VecProb?: number | null;
+  audioLfccProb?: number | null;
+  neuralModelAvailable?: boolean;
+  neuralStatus?: string;
+  neuralUnavailableInconclusive?: boolean;
+  unavailableReason?: string | null;
   spectralFlatness?: number;
   zcrStd?: number;
   temporalFlicker?: number;

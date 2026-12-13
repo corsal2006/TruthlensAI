@@ -39,6 +39,12 @@ __pycache__/
 **/__pycache__/
 *.py[cod]
 
-# Heavy raw datasets & trained model weights / HF caches
+# Heavy raw datasets & trained model weights / HF caches (compact cloud checkpoints allowed)
 backend/data/raw/
-backend/checkpoints/
+backend/checkpoints/*
+!backend/checkpoints/text_lite_mlp.pt
+!backend/checkpoints/text_lite_artifacts.pkl.gz
+!backend/checkpoints/link_net.pt
+!backend/checkpoints/link_artifacts.pkl.gz
+!backend/checkpoints/audio_lfcc_mlp.pt
+!backend/checkpoints/audio_lfcc_artifacts.pkl

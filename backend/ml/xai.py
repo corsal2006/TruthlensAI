@@ -76,6 +76,8 @@ _PROOF_TRANSLATIONS: dict[str, dict[str, tuple[str, str]]] = {
         "On-Screen Text Read (OCR)": ("तस्वीर/वीडियो स्क्रीन से पढ़ा गया टेक्स्ट (OCR)", ""),
         "High-Pressure / Scam Wording Flagged": ("दबाव या धोखाधड़ी वाले शब्द चिह्नित", ""),
         "Credibility Summary": ("विश्वसनीयता सारांश", ""),
+        "Neural Deepfake Model Unavailable": ("न्यूरल डीपफेक मॉडल उपलब्ध नहीं है", "सीमित 512MB क्लाउड टियर पर भारी विज़न डीपफेक मॉडल सक्रिय नहीं है; केवल EXIF मेटाडेटा और ELA कम्प्रेशन जांच पूरी हुई।"),
+        "Neural Voice Detector Unavailable": ("न्यूरल वॉइस डिटेक्टर उपलब्ध नहीं है", "सीमित सर्वर पर न्यूरल ऑडियो क्लोन मॉडल उपलब्ध नहीं है; अंतिम निर्णय अनिर्णित रखा गया है।"),
     },
     "mr": {
         "Live News & Fact-Check Match": ("ताज्या बातम्या व फॅक्ट-चेक जुळणी", ""),
@@ -95,6 +97,8 @@ _PROOF_TRANSLATIONS: dict[str, dict[str, tuple[str, str]]] = {
         "On-Screen Text Read (OCR)": ("फोटो / व्हिडिओ स्क्रीनवरून वाचलेला मजकूर (OCR)", ""),
         "High-Pressure / Scam Wording Flagged": ("दबाव आणणारे किंवा फसवे शब्द आढळले", ""),
         "Credibility Summary": ("विश्वासार्हता सारांश", ""),
+        "Neural Deepfake Model Unavailable": ("न्यूरल डीपफेक मॉडेल उपलब्ध नाही", "मर्यादित 512MB क्लाउड सर्व्हरवर जड व्हिजन डीपफेक मॉडेल सक्रिय नाही; फक्त EXIF मेटाडेटा आणि ELA तपासणी पूर्ण झाली."),
+        "Neural Voice Detector Unavailable": ("न्यूरल व्हॉइस डिटेक्टर उपलब्ध नाही", "मर्यादित सर्व्हरवर न्यूरल ऑडिओ क्लोन मॉडेल उपलब्ध नाही; अंतिम निर्णय अनिर्णित ठेवला आहे."),
     },
 }
 
@@ -160,8 +164,15 @@ def localize_result_xai(payload: dict[str, Any], ui_language: str = "en") -> dic
     # 3. Provide localized explanation when no live Groq rationale replaced it (e.g. Image Deepfake / Fake Audio / Offline)
     lv = payload.get("liveVerification") or {}
     if not lv.get("rationale"):
+        neural_unavail = bool((payload.get("modelSummary") or {}).get("neuralUnavailableInconclusive"))
         if modality in ("image", "video"):
-            if risk >= 65:
+            if neural_unavail:
+                payload["explanation"] = (
+                    "सीमित 512MB क्लाउड सर्वर पर न्यूरल विज़न डीपफेक मॉडल उपलब्ध नहीं है; केवल EXIF और ELA जांच के आधार पर कोई निश्चित डीपफेक निर्णय नहीं दिया जा सकता।"
+                    if lang == "hi"
+                    else "मर्यादित 512MB क्लाउड सर्व्हरवर न्यूरल व्हिजन डीपफेक मॉडेल उपलब्ध नाही; फक्त EXIF आणि ELA तपासणीवर अंतिम निर्णय देता येत नाही."
+                )
+            elif risk >= 65:
                 payload["explanation"] = (
                     f"{'यह इमेज' if modality == 'image' else 'यह वीडियो'} AI निर्मित या संपादित प्रतीत होता है (विश्वसनीयता {reliability}%, AI जोखिम {risk}%)। 4-मॉडल मल्टी-क्रॉप विज़न जांच और स्पेक्ट्रल विश्लेषण के प्रमाण नीचे देखें।"
                     if lang == "hi"
@@ -174,7 +185,13 @@ def localize_result_xai(payload: dict[str, Any], ui_language: str = "en") -> dic
                     else f"{'हा फोटो' if modality == 'image' else 'हा व्हिडिओ'} अस्सल आणि खरा आढळला (विश्वासार्हता {reliability}%, जोखीम {risk}%). नैसर्गिक कॅमेरा पोत व चारही मॉडेल्स सुसंगत आहेत."
                 )
         elif modality == "audio":
-            if risk >= 65:
+            if neural_unavail:
+                payload["explanation"] = (
+                    "ऑडियो क्लोन न्यूरल मॉडल उपलब्ध नहीं होने के कारण केवल ध्वनि संकेतों से निश्चित निर्णय नहीं दिया जा सका।"
+                    if lang == "hi"
+                    else "ऑडिओ क्लोन न्यूरल मॉडेल उपलब्ध नसल्यामुळे केवळ ध्वनी संकेतांवरून अंतिम निर्णय देता आला नाही."
+                )
+            elif risk >= 65:
                 payload["explanation"] = (
                     f"इस ऑडियो में AI वॉइस क्लोनिंग के संकेत मिले हैं (विश्वसनीयता {reliability}%, जोखिम {risk}%)। नीचे AudioSpoofNet और ध्वनि प्रमाण देखें।"
                     if lang == "hi"
@@ -391,46 +408,58 @@ def build_human_proofs(
             )
 
     if modality in ("image", "video"):
-        vis_score = m_scores.get("image") if modality == "image" else m_scores.get("video")
-        if isinstance(vis_score, (int, float)):
-            if vis_score >= 60:
-                hotspot = f.get("elaHotspotRatio")
-                summary = (
-                    f"JPEG Error Level Analysis detected {hotspot}x compression disparity along region boundaries compared to the surrounding frame, alongside neural synthesis detection."
-                    if modality == "image" and isinstance(hotspot, (int, float)) and hotspot >= 2.35
-                    else (
-                        "Multi-crop deepfake detectors spotted unnatural skin pore micro-texture, lighting balance, or 2D-FFT spectral roll-off characteristic of AI generators (Gemini/Flux/Midjourney/SDXL) or face-swaps rather than raw optical capture."
-                        if modality == "image"
-                        else "Keyframe inspection found unnatural facial lighting shifts, face-boundary smoothing, or temporal deepfake blending across frames."
-                    )
-                )
-                proofs.append(
-                    {
-                        "title": "Why This Image Was Flagged As AI / Manipulated" if modality == "image" else "Why This Video Was Flagged As Deepfake",
-                        "status": "danger",
-                        "summary": summary,
-                    }
-                )
-            elif vis_score < 35:
-                proofs.append(
-                    {
-                        "title": "Why This Image Verified As Real / Authentic" if modality == "image" else "Why This Video Verified As Real / Authentic",
-                        "status": "verified",
-                        "summary": (
-                            "Optical surface texture, cross-channel RGB sensor noise, uniform JPEG quantization, and multi-crop vision detectors all align cleanly with an authentic real-world photograph."
+        if f.get("neuralUnavailableInconclusive"):
+            proofs.append(
+                {
+                    "title": "Neural Deepfake Model Unavailable",
+                    "status": "warning",
+                    "summary": str(
+                        f.get("unavailableReason")
+                        or "The neural vision deepfake detector could not run on this server tier; non-neural EXIF metadata and JPEG ELA forensics are preserved below without an unsupported definitive deepfake verdict."
+                    ),
+                }
+            )
+        else:
+            vis_score = m_scores.get("image") if modality == "image" else m_scores.get("video")
+            if isinstance(vis_score, (int, float)):
+                if vis_score >= 60:
+                    hotspot = f.get("elaHotspotRatio")
+                    summary = (
+                        f"JPEG Error Level Analysis detected {hotspot}x compression disparity along region boundaries compared to the surrounding frame, alongside neural synthesis detection."
+                        if modality == "image" and isinstance(hotspot, (int, float)) and hotspot >= 2.35
+                        else (
+                            "Multi-crop deepfake detectors spotted unnatural skin pore micro-texture, lighting balance, or 2D-FFT spectral roll-off characteristic of AI generators (Gemini/Flux/Midjourney/SDXL) or face-swaps rather than raw optical capture."
                             if modality == "image"
-                            else "Consistent frame-to-frame facial lighting, stable sharpness ratios, and natural inter-frame detail align with an authentic camera recording."
-                        ),
-                    }
-                )
-            else:
-                proofs.append(
-                    {
-                        "title": "Heavy Compression / Mixed Visual Signals",
-                        "status": "warning",
-                        "summary": "Social media recompression smoothed fine optical texture; inspect the side-by-side compression heatmap and detector breakdown carefully.",
-                    }
-                )
+                            else "Keyframe inspection found unnatural facial lighting shifts, face-boundary smoothing, or temporal deepfake blending across frames."
+                        )
+                    )
+                    proofs.append(
+                        {
+                            "title": "Why This Image Was Flagged As AI / Manipulated" if modality == "image" else "Why This Video Was Flagged As Deepfake",
+                            "status": "danger",
+                            "summary": summary,
+                        }
+                    )
+                elif vis_score < 35:
+                    proofs.append(
+                        {
+                            "title": "Why This Image Verified As Real / Authentic" if modality == "image" else "Why This Video Verified As Real / Authentic",
+                            "status": "verified",
+                            "summary": (
+                                "Optical surface texture, cross-channel RGB sensor noise, uniform JPEG quantization, and multi-crop vision detectors all align cleanly with an authentic real-world photograph."
+                                if modality == "image"
+                                else "Consistent frame-to-frame facial lighting, stable sharpness ratios, and natural inter-frame detail align with an authentic camera recording."
+                            ),
+                        }
+                    )
+                else:
+                    proofs.append(
+                        {
+                            "title": "Heavy Compression / Mixed Visual Signals",
+                            "status": "warning",
+                            "summary": "Social media recompression smoothed fine optical texture; inspect the side-by-side compression heatmap and detector breakdown carefully.",
+                        }
+                    )
 
         ai_tags = f.get("aiGeneratorTags") or []
         if ai_tags:
@@ -451,32 +480,41 @@ def build_human_proofs(
             )
 
     if modality == "audio" or f.get("audioTrackPresent"):
-        aud_score = m_scores.get("audio")
-        if isinstance(aud_score, (int, float)):
-            if aud_score >= 65:
-                proofs.append(
-                    {
-                        "title": "AI Voice Clone Indicators Detected",
-                        "status": "danger",
-                        "summary": "Speech cadence, flat pitch transitions, and missing natural breathing pauses match AI voice synthesis tools.",
-                    }
-                )
-            elif aud_score < 35:
-                proofs.append(
-                    {
-                        "title": "Natural Human Voice Characteristics",
-                        "status": "verified",
-                        "summary": "Organic vocal pitch fluctuations and authentic ambient acoustic texture indicate genuine human speech.",
-                    }
-                )
-            else:
-                proofs.append(
-                    {
-                        "title": "Noisy or Clipped Audio Sample",
-                        "status": "warning",
-                        "summary": "Background noise or heavy compression reduced clarity; verify sensitive calls via callback.",
-                    }
-                )
+        if modality == "audio" and f.get("neuralUnavailableInconclusive"):
+            proofs.append(
+                {
+                    "title": "Neural Voice Detector Unavailable",
+                    "status": "warning",
+                    "summary": str(f.get("unavailableReason") or "Neural audio spoofing models are unavailable; acoustic heuristics alone remain inconclusive."),
+                }
+            )
+        else:
+            aud_score = m_scores.get("audio")
+            if isinstance(aud_score, (int, float)):
+                if aud_score >= 65:
+                    proofs.append(
+                        {
+                            "title": "AI Voice Clone Indicators Detected",
+                            "status": "danger",
+                            "summary": "Speech cadence, flat pitch transitions, and missing natural breathing pauses match AI voice synthesis tools.",
+                        }
+                    )
+                elif aud_score < 35:
+                    proofs.append(
+                        {
+                            "title": "Natural Human Voice Characteristics",
+                            "status": "verified",
+                            "summary": "Organic vocal pitch fluctuations and authentic ambient acoustic texture indicate genuine human speech.",
+                        }
+                    )
+                else:
+                    proofs.append(
+                        {
+                            "title": "Noisy or Clipped Audio Sample",
+                            "status": "warning",
+                            "summary": "Background noise or heavy compression reduced clarity; verify sensitive calls via callback.",
+                        }
+                    )
 
     ocr_txt = str(f.get("ocrText") or "").strip()
     if ocr_txt:

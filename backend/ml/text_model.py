@@ -5,6 +5,7 @@ Exact Surface-Token Attributions, and Semantic Fact-Check Retrieval Engine.
 
 from __future__ import annotations
 
+import gzip
 import pickle
 import re
 import threading
@@ -140,6 +141,7 @@ class TextModelArtifacts:
     # Fold CV fallback pipeline (when instantiated inside StratifiedKFold)
     fallback_pipeline: Pipeline | None = None
     using_neural_checkpoint: bool = False
+    using_lite_checkpoint: bool = False
 
 
 class MultilingualTextEngine:
@@ -151,7 +153,11 @@ class MultilingualTextEngine:
 
     @staticmethod
     def _checkpoints_exist() -> bool:
-        return (CHECKPOINT_DIR / "text_mlp.pt").exists() and (CHECKPOINT_DIR / "text_artifacts.pkl").exists()
+        has_full = (CHECKPOINT_DIR / "text_mlp.pt").exists() and (CHECKPOINT_DIR / "text_artifacts.pkl").exists()
+        has_lite = (CHECKPOINT_DIR / "text_lite_mlp.pt").exists() and (
+            (CHECKPOINT_DIR / "text_lite_artifacts.pkl.gz").exists() or (CHECKPOINT_DIR / "text_lite_artifacts.pkl").exists()
+        )
+        return has_full or has_lite
 
     def _build_archive_index(self) -> tuple[TfidfVectorizer, Any]:
         archive_texts = [f"{item['claim']} {item['text']}" for item in FACT_CHECK_ARCHIVE]
@@ -160,10 +166,31 @@ class MultilingualTextEngine:
         return archive_vec, archive_mat
 
     def _load_checkpoints(self) -> TextModelArtifacts:
-        with open(CHECKPOINT_DIR / "text_artifacts.pkl", "rb") as f:
-            art = pickle.load(f)
-        ckpt = torch.load(CHECKPOINT_DIR / "text_mlp.pt", map_location="cpu", weights_only=True)
-        mlp = ResidualMLP(in_dim=int(ckpt["in_dim"]), hidden=256, dropout=0.28)
+        full_pt = CHECKPOINT_DIR / "text_mlp.pt"
+        full_pkl = CHECKPOINT_DIR / "text_artifacts.pkl"
+        if full_pt.exists() and full_pkl.exists():
+            is_lite = False
+            with open(full_pkl, "rb") as f:
+                art = pickle.load(f)
+            pt_path = full_pt
+        else:
+            is_lite = True
+            lite_gz = CHECKPOINT_DIR / "text_lite_artifacts.pkl.gz"
+            lite_pkl = CHECKPOINT_DIR / "text_lite_artifacts.pkl"
+            if lite_gz.exists():
+                with gzip.open(lite_gz, "rb") as f:
+                    art = pickle.load(f)
+            else:
+                with open(lite_pkl, "rb") as f:
+                    art = pickle.load(f)
+            pt_path = CHECKPOINT_DIR / "text_lite_mlp.pt"
+
+        ckpt = torch.load(pt_path, map_location="cpu", weights_only=True)
+        mlp = ResidualMLP(
+            in_dim=int(ckpt["in_dim"]),
+            hidden=int(ckpt.get("hidden", 256)),
+            dropout=float(ckpt.get("dropout", 0.28)),
+        )
         mlp.load_state_dict(ckpt["state_dict"])
         mlp.eval()
 
@@ -178,6 +205,7 @@ class MultilingualTextEngine:
             mlp_model=mlp,
             sig_extractor=LinguisticSignalExtractor(),
             using_neural_checkpoint=True,
+            using_lite_checkpoint=is_lite,
         )
 
     def _train(self, corpus: list[tuple[str, int]]) -> TextModelArtifacts:
@@ -474,12 +502,20 @@ class MultilingualTextEngine:
             "explanation": explanation,
             "modelSummary": {
                 "primaryEngine": (
-                    "PyTorch ResidualMLP (42 epochs, Constraint+IFND) + Sparse Log-Odds"
+                    (
+                        "PyTorch ResidualMLP-Lite (SVD-192, Constraint+IFND) + Sparse Log-Odds"
+                        if art.using_lite_checkpoint
+                        else "PyTorch ResidualMLP (42 epochs, Constraint+IFND) + Sparse Log-Odds"
+                    )
                     if art.using_neural_checkpoint
                     else "Calibrated VotingClassifier (CV Mode)"
                 ),
                 "secondaryModels": ["Char/Word TF-IDF Linear XAI", "Indian Fact-Check Cosine Index"],
-                "fusionFormula": "0.50 Neural ResidualMLP + 0.50 Sparse Linear + Cue & Fact-Check Calibration",
+                "fusionFormula": (
+                    "0.35 Neural ResidualMLP + 0.65 Sparse Linear + Cue & Fact-Check Calibration"
+                    if art.using_neural_checkpoint
+                    else "Calibrated VotingClassifier + Cue & Fact-Check Calibration"
+                ),
                 "inferenceMs": inference_ms,
             },
         }

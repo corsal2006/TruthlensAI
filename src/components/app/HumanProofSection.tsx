@@ -30,6 +30,20 @@ function deriveHumanProofs(result: AnalysisResult, uiLanguage: UILanguage = 'en'
 
   const proofs: HumanProofItem[] = [];
   const f = result.forensics;
+  if (result.modelSummary?.neuralUnavailableInconclusive || f?.neuralUnavailableInconclusive) {
+    proofs.push({
+      title: isHi
+        ? 'न्यूरल डीपफेक मॉडल उपलब्ध नहीं है — केवल प्रारंभिक जांच'
+        : isMr
+          ? 'न्यूरल डीपफेक मॉडेल उपलब्ध नाही — फक्त प्रारंभिक तपासणी'
+          : 'Neural Deepfake Detector Unavailable — Heuristic Evidence Only',
+      status: 'warning',
+      summary:
+        result.modelSummary?.unavailableReason ||
+        f?.unavailableReason ||
+        'The neural vision deepfake classifier is unavailable on this tier. Physical metadata, ELA compression, and spectral metrics remain shown without an unsupported definitive verdict.',
+    });
+  }
   const lv = result.liveVerification;
   const linkInfo = result.liveLinkInfo;
   const phrases = result.highlightedPhrases ?? [];

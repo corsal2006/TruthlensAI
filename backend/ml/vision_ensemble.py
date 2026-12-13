@@ -7,8 +7,14 @@ SRM / JPEG-ELA / 2D-FFT physics features so training and live inference stay ide
 
 from __future__ import annotations
 
+import os
 import threading
+from pathlib import Path
 from typing import Any
+
+os.environ.setdefault("USE_TF", "0")
+os.environ.setdefault("USE_TORCH", "1")
+os.environ.setdefault("TF_ENABLE_ONEDNN_OPTS", "0")
 
 import cv2
 import numpy as np
@@ -40,6 +46,21 @@ def resolve_ai_label_indices(id2label: dict[Any, str], default_idx: int = 0) -> 
     return indices if indices else [default_idx]
 
 
+def _hf_repo_cached(repo_id: str) -> bool:
+    hf_home = Path(os.environ.get("HF_HOME", Path.home() / ".cache" / "huggingface"))
+    hub_dir = Path(os.environ.get("HF_HUB_CACHE", hf_home / "hub"))
+    snap_dir = hub_dir / f"models--{repo_id.replace('/', '--')}" / "snapshots"
+    return snap_dir.exists() and any(snap_dir.iterdir())
+
+
+def _has_torchvision() -> bool:
+    try:
+        import torchvision  # noqa: F401
+        return True
+    except Exception:
+        return False
+
+
 def load_vision_backbones(local_only: bool = True) -> list[tuple[str, str, Any, Any, list[int]]]:
     global _LOADED_BACKBONES
     if _LOADED_BACKBONES is not None:
@@ -47,12 +68,18 @@ def load_vision_backbones(local_only: bool = True) -> list[tuple[str, str, Any, 
     with _VISION_LOCK:
         if _LOADED_BACKBONES is not None:
             return _LOADED_BACKBONES
+        if local_only and not any(_hf_repo_cached(repo) for _, repo in VISION_REPOS):
+            _LOADED_BACKBONES = []
+            return _LOADED_BACKBONES
         from transformers import AutoImageProcessor, AutoModelForImageClassification
 
+        use_fast = _has_torchvision()
         loaded: list[tuple[str, str, Any, Any, list[int]]] = []
         for short_name, repo in VISION_REPOS:
             try:
-                proc = AutoImageProcessor.from_pretrained(repo, local_files_only=local_only, use_fast=False)
+                if local_only and not _hf_repo_cached(repo):
+                    continue
+                proc = AutoImageProcessor.from_pretrained(repo, local_files_only=local_only, use_fast=use_fast)
                 mod = AutoModelForImageClassification.from_pretrained(repo, local_files_only=local_only).eval()
                 mod.config.output_hidden_states = False
                 ai_indices = resolve_ai_label_indices(mod.config.id2label, default_idx=0)
@@ -113,6 +140,8 @@ def extract_multicrop_features(
     backbones: list[tuple[str, str, Any, Any, list[int]]] | None = None,
     batch_size: int = 16,
     verbose: bool = False,
+    precomputed_spectral: list[np.ndarray] | None = None,
+    precomputed_crops: list[tuple[Image.Image, bool]] | None = None,
 ) -> dict[str, Any]:
     """
     For each image, extract BOTH Full Frame and Primary Face / Center Detail Crop,
@@ -125,19 +154,25 @@ def extract_multicrop_features(
     """
     bb = backbones if backbones is not None else load_vision_backbones(local_only=True)
     n = len(pil_images)
-    full_list: list[Image.Image] = []
+    full_list: list[Image.Image] = [im.convert("RGB") for im in pil_images]
     crop_list: list[Image.Image] = []
     crop_has_face: list[bool] = []
 
-    face_cascade = get_haar_face_cascade()
-    for im in pil_images:
-        rgb = im.convert("RGB")
-        full_list.append(rgb)
-        c_im, has_face = extract_focus_crop(rgb, face_cascade=face_cascade)
-        crop_list.append(c_im)
-        crop_has_face.append(has_face)
+    if precomputed_crops is not None and len(precomputed_crops) == n:
+        for c_im, has_face in precomputed_crops:
+            crop_list.append(c_im)
+            crop_has_face.append(has_face)
+    else:
+        face_cascade = get_haar_face_cascade()
+        for rgb in full_list:
+            c_im, has_face = extract_focus_crop(rgb, face_cascade=face_cascade)
+            crop_list.append(c_im)
+            crop_has_face.append(has_face)
 
-    spec_mat = np.vstack([extract_image_spectral_features(im) for im in full_list]).astype(np.float32)
+    if precomputed_spectral is not None and len(precomputed_spectral) == n:
+        spec_mat = np.vstack(precomputed_spectral).astype(np.float32)
+    else:
+        spec_mat = np.vstack([extract_image_spectral_features(im) for im in full_list]).astype(np.float32)
 
     logit_blocks: list[np.ndarray] = []
     per_model_scores: list[dict[str, dict[str, float]]] = [{} for _ in range(n)]

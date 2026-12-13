@@ -7,6 +7,7 @@ SSRF-safe live DNS + HTTP inspection.
 
 from __future__ import annotations
 
+import gzip
 import ipaddress
 import pickle
 import re
@@ -222,9 +223,15 @@ class LinkForensicsEngine:
         self.link_net: ResidualMLP | None = None
         self.pipeline: Pipeline | None = None
 
-        if use_checkpoint and (CHECKPOINT_DIR / "link_net.pt").exists() and (CHECKPOINT_DIR / "link_artifacts.pkl").exists():
-            with open(CHECKPOINT_DIR / "link_artifacts.pkl", "rb") as f:
-                art = pickle.load(f)
+        pkl_path = CHECKPOINT_DIR / "link_artifacts.pkl"
+        gz_path = CHECKPOINT_DIR / "link_artifacts.pkl.gz"
+        if use_checkpoint and (CHECKPOINT_DIR / "link_net.pt").exists() and (pkl_path.exists() or gz_path.exists()):
+            if pkl_path.exists():
+                with open(pkl_path, "rb") as f:
+                    art = pickle.load(f)
+            else:
+                with gzip.open(gz_path, "rb") as f:
+                    art = pickle.load(f)
             ckpt = torch.load(CHECKPOINT_DIR / "link_net.pt", map_location="cpu", weights_only=True)
             net = ResidualMLP(in_dim=int(ckpt["in_dim"]), hidden=256, dropout=0.28)
             net.load_state_dict(ckpt["state_dict"])

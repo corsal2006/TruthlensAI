@@ -8,6 +8,7 @@ interface RiskGaugeProps {
   level: RiskLevel;
   confidence?: number;
   size?: number;
+  inconclusive?: boolean;
 }
 
 const RISK_META: Record<
@@ -43,13 +44,13 @@ const SCALE_HINT: Record<UILanguage, string> = {
   mr: '0% धोका = विश्वासार्ह · 100% = बनावट / डीपफेक',
 };
 
-export function RiskGauge({ score, level, confidence = 88, size = 168 }: RiskGaugeProps) {
+export function RiskGauge({ score, level, confidence = 88, size = 168, inconclusive = false }: RiskGaugeProps) {
   const reducedMotion = useAppStore((s) => s.reducedMotion);
   const uiLanguage = useAppStore((s) => s.uiLanguage);
   const gCopy = UI_COPY[uiLanguage].gauge;
   const meta = RISK_META[level];
-  const levelLabel = gCopy.labels[level];
-  const verdictShort = gCopy.verdictShort[level];
+  const levelLabel = inconclusive ? 'NEURAL UNAVAILABLE' : gCopy.labels[level];
+  const verdictShort = inconclusive ? 'Neural Detector Unavailable' : gCopy.verdictShort[level];
   const strokeWidth = 11;
   const radius = (size - strokeWidth) / 2;
   const circumference = 2 * Math.PI * radius;
@@ -91,14 +92,14 @@ export function RiskGauge({ score, level, confidence = 88, size = 168 }: RiskGau
 
         <div className="absolute inset-0 flex flex-col items-center justify-center text-center px-3">
           <span className="font-display text-4xl font-bold tracking-tight text-slate-950 dark:text-white tabular-nums leading-none">
-            {clamped}
-            <span className="text-lg text-slate-400 font-normal">%</span>
+            {inconclusive ? 'N/A' : clamped}
+            {!inconclusive && <span className="text-lg text-slate-400 font-normal">%</span>}
           </span>
           <span className={`text-[10px] font-bold tracking-widest uppercase mt-1 ${meta.text}`}>
-            {gCopy.riskCaps}
+            {inconclusive ? 'NEURAL N/A' : gCopy.riskCaps}
           </span>
           <span className="text-[11px] font-semibold text-slate-600 dark:text-slate-300 mt-0.5 tabular-nums">
-            {reliability}{gCopy.reliabilitySuffix}
+            {inconclusive ? 'Heuristics Only' : `${reliability}${gCopy.reliabilitySuffix}`}
           </span>
         </div>
       </div>

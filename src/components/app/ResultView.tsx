@@ -32,6 +32,35 @@ function getReliabilitySummary(result: AnalysisResult, uiLanguage: UILanguage = 
   const risk = Math.max(0, Math.min(100, Math.round(result.riskScore)));
   const reliability = 100 - risk;
   const lv = result.liveVerification?.verdictLabel?.toLowerCase() ?? '';
+  const neuralUnavailable = Boolean(
+    result.modelSummary?.neuralUnavailableInconclusive || result.forensics?.neuralUnavailableInconclusive,
+  );
+
+  if (neuralUnavailable) {
+    const headlineMap: Record<UILanguage, string> = {
+      en: 'Neural Deepfake Detector Unavailable — Inconclusive',
+      hi: 'न्यूरल डीपफेक डिटेक्टर उपलब्ध नहीं — अनिर्णित परिणाम',
+      mr: 'न्यूरल डीपफेक डिटेक्टर उपलब्ध नाही — अनिर्णित निकाल',
+    };
+    const detailMap: Record<UILanguage, string> = {
+      en:
+        result.modelSummary?.unavailableReason ||
+        result.forensics?.unavailableReason ||
+        'Heavy neural vision/audio weights could not run on this server tier. Physical metadata, JPEG ELA compression, and spectral metrics remain available below without making an unsupported definitive deepfake verdict.',
+      hi: 'सीमित सर्वर संसाधनों के कारण भारी न्यूरल डीपफेक मॉडल नहीं चल सका। नीचे दिए गए EXIF मेटाडेटा और ELA कम्प्रेशन प्रमाण देखें; कोई निश्चित डीपफेक निर्णय नहीं दिया गया है।',
+      mr: 'मर्यादित सर्व्हर मेमरीमुळे जड न्यूरल डीपफेक मॉडेल चालू शकले नाही. खालील EXIF मेटाडेटा व ELA तपासणी पहा; निश्चित निर्णय दिलेला नाही.',
+    };
+    return {
+      reliability,
+      risk,
+      headline: headlineMap[uiLanguage] ?? headlineMap.en,
+      detail: detailMap[uiLanguage] ?? detailMap.en,
+      bannerClass:
+        'bg-amber-50/90 dark:bg-amber-500/12 border-amber-200 dark:border-amber-400/30 text-amber-950 dark:text-amber-100',
+      pillClass: 'bg-amber-500 text-slate-950',
+      Icon: AlertTriangle,
+    };
+  }
   const isVisualDeepfake = result.suite === 'deepfake' || (result.modality === 'image' && !result.forensics?.ocrText);
   const isAudio = result.suite === 'fake_audio' || result.modality === 'audio';
   const rCopy = UI_COPY[uiLanguage].result;
@@ -249,7 +278,14 @@ export function ResultView({ result, onReset }: ResultViewProps) {
 
         <div className="flex flex-col md:flex-row gap-6 items-center md:items-start min-w-0">
           <div className="shrink-0">
-            <RiskGauge score={result.riskScore} level={result.riskLevel} confidence={result.confidence} />
+            <RiskGauge
+              score={result.riskScore}
+              level={result.riskLevel}
+              confidence={result.confidence}
+              inconclusive={Boolean(
+                result.modelSummary?.neuralUnavailableInconclusive || result.forensics?.neuralUnavailableInconclusive,
+              )}
+            />
           </div>
 
           <div className="flex-1 space-y-4 min-w-0 w-full">
