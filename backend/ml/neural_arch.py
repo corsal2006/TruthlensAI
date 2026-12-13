@@ -8,6 +8,7 @@ from __future__ import annotations
 import io
 import math
 import re
+import threading
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
@@ -278,6 +279,58 @@ def extract_image_metadata_signals(
         "aiGeneratorTags": ai_tags[:4],
         "exifTagCount": len(exif_map),
     }
+
+
+_HAAR_LOCK = threading.Lock()
+_HAAR_FACE_CASCADE: Any = None
+
+
+def get_haar_face_cascade() -> Any:
+    """Lazily load and cache OpenCV's frontal face Haar cascade without import-time cv2 failures."""
+    global _HAAR_FACE_CASCADE
+    if _HAAR_FACE_CASCADE is not None:
+        return _HAAR_FACE_CASCADE
+
+    with _HAAR_LOCK:
+        if _HAAR_FACE_CASCADE is not None:
+            return _HAAR_FACE_CASCADE
+
+        cascade_cls = getattr(cv2, "CascadeClassifier", None)
+        if cascade_cls is None:
+            raise RuntimeError(
+                f"OpenCV installation ({getattr(cv2, '__file__', 'unknown')}) lacks cv2.CascadeClassifier."
+            )
+
+        candidate_dirs: list[Path] = []
+        cv2_data = getattr(cv2, "data", None)
+        haar_dir = getattr(cv2_data, "haarcascades", None)
+        if haar_dir:
+            candidate_dirs.append(Path(str(haar_dir)))
+
+        cv2_file = getattr(cv2, "__file__", None)
+        if cv2_file:
+            pkg_dir = Path(cv2_file).resolve().parent
+            candidate_dirs.extend([pkg_dir / "data", pkg_dir.parent / "cv2" / "data"])
+
+        xml_path: Path | None = None
+        for directory in candidate_dirs:
+            probe = directory / "haarcascade_frontalface_default.xml"
+            if probe.is_file():
+                xml_path = probe
+                break
+
+        if xml_path is None:
+            raise FileNotFoundError(
+                "OpenCV Haar cascade XML 'haarcascade_frontalface_default.xml' not found in "
+                + ", ".join(str(d) for d in candidate_dirs)
+            )
+
+        cascade = cascade_cls(str(xml_path))
+        if cascade.empty():
+            raise RuntimeError(f"Failed to load OpenCV Haar cascade from {xml_path}")
+
+        _HAAR_FACE_CASCADE = cascade
+        return _HAAR_FACE_CASCADE
 
 
 def extract_focus_crop(pil_img: Image.Image, face_cascade: Any | None = None) -> tuple[Image.Image, bool]:

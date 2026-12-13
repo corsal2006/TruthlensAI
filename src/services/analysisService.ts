@@ -155,11 +155,16 @@ export const SAMPLE_LINKS: SampleLink[] = [
 export const LEARN_ITEMS: LearnItem[] = LEARN_CATALOG.en;
 export { getLearnItems } from '../data/learnCatalog';
 
+function isLocalBackendUrl(url: string): boolean {
+  return url.includes('127.0.0.1') || url.includes('localhost');
+}
+
 export async function checkBackendHealth(): Promise<boolean> {
   if (!API_BASE_URL) return false;
   try {
+    const timeoutMs = isLocalBackendUrl(API_BASE_URL) ? 1500 : 12000;
     const res = await fetch(`${API_BASE_URL}/api/v1/health`, {
-      signal: AbortSignal.timeout(1500),
+      signal: AbortSignal.timeout(timeoutMs),
     });
     return res.ok;
   } catch {
@@ -170,8 +175,9 @@ export async function checkBackendHealth(): Promise<boolean> {
 export async function fetchBenchmarkMetrics(): Promise<BenchmarkReport | null> {
   if (!API_BASE_URL) return null;
   try {
+    const timeoutMs = isLocalBackendUrl(API_BASE_URL) ? 2000 : 12000;
     const res = await fetch(`${API_BASE_URL}/api/v1/metrics`, {
-      signal: AbortSignal.timeout(2000),
+      signal: AbortSignal.timeout(timeoutMs),
     });
     if (!res.ok) return null;
     const data = (await res.json()) as BenchmarkReport;

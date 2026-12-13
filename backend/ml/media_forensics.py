@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import base64
 import io
+import logging
 import os
 import pickle
 import shutil
@@ -40,6 +41,7 @@ from backend.ml.neural_arch import (
     extract_audio_dsp_features,
     extract_image_metadata_signals,
     extract_image_spectral_features,
+    get_haar_face_cascade,
 )
 from backend.ml.vision_ensemble import (
     VISION_REPOS,
@@ -48,17 +50,19 @@ from backend.ml.vision_ensemble import (
 )
 from backend.ml.xai import build_evidence_factor
 
-_haar_dir = getattr(cv2, "data").haarcascades
-_haar_face = cv2.CascadeClassifier(_haar_dir + "haarcascade_frontalface_default.xml")
+logger = logging.getLogger("truthlens.forensics")
 
 _MODEL_LOCK = threading.Lock()
 _OCR_RUN_LOCK = threading.Lock()
 _VIT_BUNDLE: tuple[Any, Any, int] | None = None
 _VIT_FAILED = False
+_VIT_UNAVAILABLE_REASON: str | None = None
 _IMAGE_NET_BUNDLE: tuple[Any, Any, Any, Any, Any, int] | None = None
 _IMAGE_NET_FAILED = False
+_IMAGE_NET_UNAVAILABLE_REASON: str | None = None
 _WAV2VEC_BUNDLE: tuple[Any, Any, int, Any, Any, Any] | None = None
 _WAV2VEC_FAILED = False
+_WAV2VEC_UNAVAILABLE_REASON: str | None = None
 _OCR_READER: Any = None
 _OCR_FAILED = False
 
@@ -81,8 +85,43 @@ def _resolve_fake_label_idx(id2label: dict[Any, str], default_idx: int = 1) -> i
     return default_idx
 
 
+def _is_constrained_cloud_env() -> bool:
+    return (
+        os.environ.get("RENDER", "").strip().lower() == "true"
+        and os.environ.get("TRUTHLENS_ALLOW_HF_DOWNLOAD", "").strip() != "1"
+    )
+
+
+def get_media_model_status() -> dict[str, Any]:
+    """Report real runtime availability of heavy optional vision/audio/OCR backbones."""
+    image_net_ready = _IMAGE_NET_BUNDLE is not None or (
+        (CHECKPOINT_DIR / "image_deepfake_mlp.pt").exists()
+        and (CHECKPOINT_DIR / "image_artifacts.pkl").exists()
+    )
+    wav2vec_weights = CHECKPOINT_DIR / "wav2vec2_la_deepfake" / "model.safetensors"
+    wav2vec_ready = _WAV2VEC_BUNDLE is not None or (
+        wav2vec_weights.exists() and wav2vec_weights.stat().st_size > 350_000_000
+    )
+    vit_ready = _VIT_BUNDLE is not None
+    return {
+        "imageDeepfakeNetAvailable": image_net_ready,
+        "vitFallbackLoaded": vit_ready,
+        "wav2vecAudioAvailable": wav2vec_ready,
+        "remoteHfDownloadsAllowed": not _is_constrained_cloud_env(),
+        "unavailableReasons": {
+            k: v
+            for k, v in {
+                "imageDeepfakeNet": _IMAGE_NET_UNAVAILABLE_REASON,
+                "vitDeepfake": _VIT_UNAVAILABLE_REASON,
+                "wav2vecAudio": _WAV2VEC_UNAVAILABLE_REASON,
+            }.items()
+            if v
+        },
+    }
+
+
 def _get_vit_deepfake() -> tuple[Any, Any, int] | None:
-    global _VIT_BUNDLE, _VIT_FAILED
+    global _VIT_BUNDLE, _VIT_FAILED, _VIT_UNAVAILABLE_REASON
     if _VIT_BUNDLE is not None:
         return _VIT_BUNDLE
     if _VIT_FAILED:
@@ -94,19 +133,28 @@ def _get_vit_deepfake() -> tuple[Any, Any, int] | None:
             from transformers import AutoImageProcessor, AutoModelForImageClassification
 
             repo = "prithivMLmods/Deep-Fake-Detector-v2-Model"
-            proc = AutoImageProcessor.from_pretrained(repo)
-            mod = AutoModelForImageClassification.from_pretrained(repo)
+            local_only = _is_constrained_cloud_env()
+            proc = AutoImageProcessor.from_pretrained(repo, local_files_only=local_only, use_fast=False)
+            mod = AutoModelForImageClassification.from_pretrained(repo, local_files_only=local_only)
             mod.eval()
             fake_idx = _resolve_fake_label_idx(mod.config.id2label, default_idx=1)
             _VIT_BUNDLE = (proc, mod, fake_idx)
+            _VIT_UNAVAILABLE_REASON = None
             return _VIT_BUNDLE
-        except Exception:
+        except Exception as exc:
             _VIT_FAILED = True
+            _VIT_UNAVAILABLE_REASON = (
+                "Optional ViT deepfake weights are not cached in this memory-constrained cloud instance "
+                "(set TRUTHLENS_ALLOW_HF_DOWNLOAD=1 to allow remote download); using OpenCV ELA, 2D-FFT/SRM physics, EXIF, and Haar face analysis."
+                if _is_constrained_cloud_env()
+                else f"Optional ViT deepfake model unavailable ({exc}); using OpenCV ELA, 2D-FFT/SRM physics, EXIF, and Haar face analysis."
+            )
+            logger.warning("ViT deepfake model unavailable: %s", exc)
             return None
 
 
 def _get_wav2vec2_audio() -> tuple[Any, Any, int, Any, Any, Any] | None:
-    global _WAV2VEC_BUNDLE, _WAV2VEC_FAILED
+    global _WAV2VEC_BUNDLE, _WAV2VEC_FAILED, _WAV2VEC_UNAVAILABLE_REASON
     if _WAV2VEC_BUNDLE is not None:
         return _WAV2VEC_BUNDLE
     if _WAV2VEC_FAILED:
@@ -121,6 +169,10 @@ def _get_wav2vec2_audio() -> tuple[Any, Any, int, Any, Any, Any] | None:
             weights_file = local_dir / "model.safetensors"
             if not (weights_file.exists() and weights_file.stat().st_size > 350_000_000):
                 _WAV2VEC_FAILED = True
+                _WAV2VEC_UNAVAILABLE_REASON = (
+                    "Optional Wav2Vec2-LA deepfake weights are unavailable in this deployment; "
+                    "voice analysis used 88-dim LFCC & Spectral DSP."
+                )
                 return None
 
             proc = AutoFeatureExtractor.from_pretrained(str(local_dir))
@@ -144,9 +196,12 @@ def _get_wav2vec2_audio() -> tuple[Any, Any, int, Any, Any, Any] | None:
                 aud_lr = art["lr_model"]
 
             _WAV2VEC_BUNDLE = (proc, mod, fake_idx, spoof_mlp, aud_scaler, aud_lr)
+            _WAV2VEC_UNAVAILABLE_REASON = None
             return _WAV2VEC_BUNDLE
-        except Exception:
+        except Exception as exc:
             _WAV2VEC_FAILED = True
+            _WAV2VEC_UNAVAILABLE_REASON = f"Optional Wav2Vec2-LA audio model unavailable ({exc}); using 88-dim LFCC & Spectral DSP."
+            logger.warning("Wav2Vec2-LA audio model unavailable: %s", exc)
             return None
 
 
@@ -207,7 +262,7 @@ def _run_vit_batch_on_pils(pil_imgs: list[Image.Image]) -> list[float | None]:
 
 def _get_image_deepfake_net() -> tuple[Any, Any, Any, Any, Any, int] | None:
     """Load trained PyTorch ImageDeepfakeNet v3 (4-Backbone Multi-Crop + Spectral Physics ResidualMLP) thread-safely."""
-    global _IMAGE_NET_BUNDLE, _IMAGE_NET_FAILED
+    global _IMAGE_NET_BUNDLE, _IMAGE_NET_FAILED, _IMAGE_NET_UNAVAILABLE_REASON
     if _IMAGE_NET_BUNDLE is not None:
         return _IMAGE_NET_BUNDLE
     if _IMAGE_NET_FAILED:
@@ -220,6 +275,7 @@ def _get_image_deepfake_net() -> tuple[Any, Any, Any, Any, Any, int] | None:
             art_path = CHECKPOINT_DIR / "image_artifacts.pkl"
             if not (mlp_path.exists() and art_path.exists()):
                 _IMAGE_NET_FAILED = True
+                _IMAGE_NET_UNAVAILABLE_REASON = "Trained ImageDeepfakeNet checkpoint not present in deployment."
                 return None
 
             with open(art_path, "rb") as f:
@@ -227,11 +283,13 @@ def _get_image_deepfake_net() -> tuple[Any, Any, Any, Any, Any, int] | None:
             ver = int(art.get("version", 1))
             if ver < 2:
                 _IMAGE_NET_FAILED = True
+                _IMAGE_NET_UNAVAILABLE_REASON = f"Unsupported ImageDeepfakeNet checkpoint version ({ver})."
                 return None
 
             backbones = load_vision_backbones(local_only=True)
             if not backbones:
                 _IMAGE_NET_FAILED = True
+                _IMAGE_NET_UNAVAILABLE_REASON = "Local HuggingFace vision backbone cache unavailable."
                 return None
 
             ckpt = torch.load(mlp_path, map_location="cpu", weights_only=True)
@@ -249,9 +307,12 @@ def _get_image_deepfake_net() -> tuple[Any, Any, Any, Any, Any, int] | None:
                 art["lr_model"],
                 ver,
             )
+            _IMAGE_NET_UNAVAILABLE_REASON = None
             return _IMAGE_NET_BUNDLE
-        except Exception:
+        except Exception as exc:
             _IMAGE_NET_FAILED = True
+            _IMAGE_NET_UNAVAILABLE_REASON = f"ImageDeepfakeNet load failed: {exc}"
+            logger.warning("ImageDeepfakeNet unavailable: %s", exc)
             return None
 
 
@@ -307,8 +368,9 @@ def _predict_image_deepfake_batch(
 
 
 def warmup_media_models() -> None:
-    """Preload cached HuggingFace / PyTorch vision and audio weights cleanly at server startup."""
-    if _get_image_deepfake_net() is None:
+    """Preload locally cached PyTorch vision and audio weights at startup without forcing uncached cloud downloads."""
+    loaded_img = _get_image_deepfake_net()
+    if loaded_img is None and os.environ.get("TRUTHLENS_PRELOAD_MEDIA", "").strip() == "1":
         _get_vit_deepfake()
     _get_wav2vec2_audio()
 
@@ -461,7 +523,8 @@ def analyze_image_bytes(image_bytes: bytes, run_ocr: bool = True) -> dict[str, A
     ela_preview_url = _encode_png_data_url(ela_heatmap_bgr, is_bgr=True)
 
     lap_var = float(cv2.Laplacian(gray, cv2.CV_64F).var())
-    faces = _haar_face.detectMultiScale(gray, scaleFactor=1.1, minNeighbors=4, minSize=(36, 36))
+    face_cascade = get_haar_face_cascade()
+    faces = face_cascade.detectMultiScale(gray, scaleFactor=1.1, minNeighbors=4, minSize=(36, 36))
     face_list = [(int(x), int(y), int(fw), int(fh)) for (x, y, fw, fh) in faces]
 
     # Bokeh/shallow-DOF real photos can have high noise variance contrast without JPEG ELA mismatch;
@@ -542,6 +605,22 @@ def analyze_image_bytes(image_bytes: bytes, run_ocr: bool = True) -> dict[str, A
                 ),
             )
         )
+    elif not is_synthetic_noise:
+        factors.append(
+            build_evidence_factor(
+                factor_id="img-neural-status",
+                name="Deepfake Neural Vision Status",
+                category="neural",
+                score=prob * 100.0,
+                weight=0.0,
+                impact="neutral",
+                raw_value="Unavailable",
+                detail=(
+                    _VIT_UNAVAILABLE_REASON
+                    or "Optional neural ViT / ImageDeepfakeNet weights unavailable; analysis relied on OpenCV ELA, 2D-FFT/SRM spectral physics, EXIF audit, and Haar face forensics."
+                ),
+            )
+        )
     factors.append(
         build_evidence_factor(
             factor_id="img-ela-splice",
@@ -615,6 +694,7 @@ def analyze_image_bytes(image_bytes: bytes, run_ocr: bool = True) -> dict[str, A
         "perModelScores": per_model_scores,
         "fftSpectralSlope": fft_slope,
         "rgbNoiseCorr": rgb_noise_corr,
+        "neuralModelAvailable": vit_fake_prob is not None,
         "evidenceFactors": factors,
         "modelsUsed": models_used,
         "inferenceMs": int(round((time.perf_counter() - t0) * 1000)),
@@ -817,6 +897,22 @@ def analyze_audio_bytes(
             detail=f"Mean Wiener entropy / spectral flatness = {round(mean_flatness, 4)} across {n_hops} frames ({'ffmpeg PCM decode' if decoded_ok else 'raw bytes'}).",
         )
     )
+    if not is_pure_tone and wav2vec_fake_prob is None:
+        factors.append(
+            build_evidence_factor(
+                factor_id="aud-neural-status",
+                name="Neural AudioSpoofNet / Wav2Vec2-LA Status",
+                category="neural",
+                score=float(audio_score),
+                weight=0.0,
+                impact="neutral",
+                raw_value="Unavailable",
+                detail=(
+                    _WAV2VEC_UNAVAILABLE_REASON
+                    or "Optional Wav2Vec2-LA / AudioSpoofNet checkpoint unavailable; acoustic verdict used 88-dim LFCC & Spectral DSP."
+                ),
+            )
+        )
 
     models_used = ["88-dim LFCC & Spectral DSP"]
     if spoof_nn_prob is not None:
@@ -851,6 +947,7 @@ def analyze_audio_bytes(
         "zcrStd": round(zcr_std, 4),
         "audioDurationSec": duration_sec,
         "deepfakeWav2VecProb": round(wav2vec_fake_prob, 4) if wav2vec_fake_prob is not None else None,
+        "neuralModelAvailable": wav2vec_fake_prob is not None,
         "transcript": transcript,
         "whisperLanguage": whisper_lang,
         "evidenceFactors": factors,
@@ -906,7 +1003,8 @@ def analyze_video_frames(
         resized = cv2.resize(frame, (384, int(384 * frame.shape[0] / max(1, frame.shape[1]))))
         norm_frames.append(resized)
         gray = cv2.cvtColor(resized, cv2.COLOR_BGR2GRAY)
-        faces = _haar_face.detectMultiScale(gray, scaleFactor=1.1, minNeighbors=5, minSize=(42, 42))
+        face_cascade = get_haar_face_cascade()
+        faces = face_cascade.detectMultiScale(gray, scaleFactor=1.1, minNeighbors=5, minSize=(42, 42))
         face_list = [(int(x), int(y), int(fw), int(fh)) for (x, y, fw, fh) in faces]
         total_faces += len(face_list)
 
@@ -1008,7 +1106,7 @@ def analyze_video_frames(
     if overlay_url and video_score >= 55:
         mid_bgr = norm_frames[len(norm_frames) // 2]
         gray = cv2.cvtColor(mid_bgr, cv2.COLOR_BGR2GRAY)
-        faces = _haar_face.detectMultiScale(gray, scaleFactor=1.1, minNeighbors=5, minSize=(42, 42))
+        faces = get_haar_face_cascade().detectMultiScale(gray, scaleFactor=1.1, minNeighbors=5, minSize=(42, 42))
         face_list = [(int(x), int(y), int(fw), int(fh)) for (x, y, fw, fh) in faces]
         if face_list:
             overlay_url = _draw_face_mesh_overlay(mid_bgr, face_list, suspicious=True)
@@ -1040,6 +1138,22 @@ def analyze_video_frames(
                 weight=0.45,
                 raw_value=f"p={mean_vit_prob:.3f}",
                 detail=f"Evaluated {len(vit_face_probs)} video keyframes ({mean_vit_prob * 100:.1f}% AI/manipulation probability).",
+            )
+        )
+    else:
+        factors.append(
+            build_evidence_factor(
+                factor_id="vid-neural-status",
+                name="Keyframe Deepfake Neural Status",
+                category="neural",
+                score=float(video_score),
+                weight=0.0,
+                impact="neutral",
+                raw_value="Unavailable",
+                detail=(
+                    _VIT_UNAVAILABLE_REASON
+                    or "Optional ViT / ImageDeepfakeNet weights unavailable; video verification used OpenCV temporal flicker, sharpness ratio, Haar face mesh, and audio DSP."
+                ),
             )
         )
     factors.append(
@@ -1103,7 +1217,8 @@ def analyze_video_frames(
     if ocr_text:
         models_used.append("EasyOCR Keyframe Ticker Extractor (hi+mr+en)")
     if aud_score is not None:
-        models_used.append("FFmpeg + AudioSpoofNet Track Check")
+        has_aud_nn = bool(audio_meta and audio_meta.get("deepfakeWav2VecProb") is not None)
+        models_used.append("FFmpeg + AudioSpoofNet Track Check" if has_aud_nn else "FFmpeg + Audio LFCC DSP Track Check")
 
     return {
         "videoScore": video_score,
@@ -1117,6 +1232,7 @@ def analyze_video_frames(
         "temporalFlicker": flicker_metric,
         "sharpnessRatio": round(sharp_ratio, 2),
         "deepfakeVitProb": round(mean_vit_prob, 4) if mean_vit_prob is not None else None,
+        "neuralModelAvailable": mean_vit_prob is not None,
         "elaPreviewUrl": vid_ela_url,
         "faceOverlayUrl": overlay_url,
         "perModelScores": vid_per_model_scores,

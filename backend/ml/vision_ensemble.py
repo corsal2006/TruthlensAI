@@ -15,7 +15,7 @@ import numpy as np
 import torch
 from PIL import Image
 
-from backend.ml.neural_arch import extract_focus_crop, extract_image_spectral_features
+from backend.ml.neural_arch import extract_focus_crop, extract_image_spectral_features, get_haar_face_cascade
 
 VISION_REPOS: tuple[tuple[str, str], ...] = (
     ("haywood", "haywoodsloan/ai-image-detector-deploy"),
@@ -24,7 +24,6 @@ VISION_REPOS: tuple[tuple[str, str], ...] = (
     ("ateeqq", "Ateeqq/ai-vs-human-image-detector"),
 )
 
-_HAAR_FACE = cv2.CascadeClassifier(getattr(cv2, "data").haarcascades + "haarcascade_frontalface_default.xml")
 _VISION_LOCK = threading.Lock()
 _LOADED_BACKBONES: list[tuple[str, str, Any, Any, list[int]]] | None = None
 _SPECTRAL_CORE_IDX = [0, 1, 2, 3, 4, 5, 6, 7, 14, 15, 21, 22]
@@ -53,7 +52,7 @@ def load_vision_backbones(local_only: bool = True) -> list[tuple[str, str, Any, 
         loaded: list[tuple[str, str, Any, Any, list[int]]] = []
         for short_name, repo in VISION_REPOS:
             try:
-                proc = AutoImageProcessor.from_pretrained(repo, local_files_only=local_only, use_fast=True)
+                proc = AutoImageProcessor.from_pretrained(repo, local_files_only=local_only, use_fast=False)
                 mod = AutoModelForImageClassification.from_pretrained(repo, local_files_only=local_only).eval()
                 mod.config.output_hidden_states = False
                 ai_indices = resolve_ai_label_indices(mod.config.id2label, default_idx=0)
@@ -130,10 +129,11 @@ def extract_multicrop_features(
     crop_list: list[Image.Image] = []
     crop_has_face: list[bool] = []
 
+    face_cascade = get_haar_face_cascade()
     for im in pil_images:
         rgb = im.convert("RGB")
         full_list.append(rgb)
-        c_im, has_face = extract_focus_crop(rgb, face_cascade=_HAAR_FACE)
+        c_im, has_face = extract_focus_crop(rgb, face_cascade=face_cascade)
         crop_list.append(c_im)
         crop_has_face.append(has_face)
 

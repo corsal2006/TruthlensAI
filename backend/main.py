@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
 import re
 import threading
@@ -29,6 +30,7 @@ from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
+import cv2
 
 from backend.ml.groq_verifier import verify_with_groq_and_live_news
 from backend.ml.link_analyzer import get_link_engine
@@ -36,8 +38,10 @@ from backend.ml.media_forensics import (
     analyze_audio_bytes,
     analyze_image_bytes,
     analyze_video_bytes,
+    get_media_model_status,
     warmup_media_models,
 )
+from backend.ml.neural_arch import get_haar_face_cascade
 from backend.ml.text_model import get_text_engine
 from backend.ml.xai import (
     build_evidence_factor,
@@ -54,6 +58,9 @@ MAX_AUDIO_BYTES = 25 * 1024 * 1024
 MAX_VIDEO_BYTES = 60 * 1024 * 1024
 
 
+logger = logging.getLogger("truthlens.api")
+
+
 @asynccontextmanager
 async def _lifespan(_app: FastAPI):
     def _warm() -> None:
@@ -62,8 +69,8 @@ async def _lifespan(_app: FastAPI):
             get_link_engine()
             if os.environ.get("SATYACHECK_OFFLINE_EVAL") != "1":
                 warmup_media_models()
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning("Background model warmup encountered an issue: %s", exc)
 
     threading.Thread(target=_warm, daemon=True).start()
     yield
@@ -76,6 +83,7 @@ ALLOWED_ORIGINS = [
     "http://127.0.0.1:5173",
     "http://localhost:4173",
     "http://127.0.0.1:4173",
+    "https://truthlens-orcin-two.vercel.app",
 ]
 extra_origins = os.environ.get("TRUTHLENS_ALLOWED_ORIGINS", "")
 if not extra_origins:
@@ -85,11 +93,10 @@ if not extra_origins:
             if _line.strip().startswith("TRUTHLENS_ALLOWED_ORIGINS="):
                 extra_origins = _line.split("=", 1)[1].strip().strip('"').strip("'")
                 break
-ALLOWED_ORIGINS.extend(
-    origin.strip().rstrip("/")
-    for origin in extra_origins.split(",")
-    if origin.strip()
-)
+for _raw_origin in extra_origins.split(","):
+    _clean_origin = _raw_origin.strip().rstrip("/")
+    if _clean_origin and _clean_origin != "*" and _clean_origin not in ALLOWED_ORIGINS:
+        ALLOWED_ORIGINS.append(_clean_origin)
 
 app.add_middleware(
     CORSMiddleware,
@@ -183,10 +190,17 @@ class LinkRequest(BaseModel):
 
 
 @app.get("/api/v1/health")
-def health() -> dict[str, str]:
+def health() -> dict:
     get_text_engine()
     get_link_engine()
-    return {"status": "ok", "engine": "TruthLensAI-XAI-PyTorch-Groq-LiveNews"}
+    get_haar_face_cascade()
+    return {
+        "status": "ok",
+        "engine": "TruthLensAI-XAI-PyTorch-Groq-LiveNews",
+        "opencvVersion": getattr(cv2, "__version__", "unknown"),
+        "haarCascadeLoaded": True,
+        "models": get_media_model_status(),
+    }
 
 
 @app.get("/api/v1/metrics")
@@ -486,13 +500,23 @@ async def analyze_image(
         + (f" Faces detected: {img_meta.get('facesDetected')}." if img_meta.get("facesDetected") else "")
         + (f" Extracted OCR text ({text_res['language']}) scored {text_res['riskScore']}%." if ocr_text and text_res else "")
     )
+    has_img_nn = img_meta.get("deepfakeVitProb") is not None
     base_summary = {
-        "primaryEngine": "Multi-Backbone Deepfake Net + JPEG ELA + Indic EasyOCR",
+        "primaryEngine": (
+            ("Multi-Backbone Deepfake Net + JPEG ELA" if has_img_nn else "OpenCV ELA + 2D-FFT + Haar Face Forensics")
+            + (" + Indic OCR" if ocr_text else "")
+        ),
         "secondaryModels": list(img_meta.get("modelsUsed", [])) + (["PyTorch ResidualMLP Text Engine"] if text_res else []),
         "fusionFormula": (
             "Visual Deepfake & Tampering Calibration"
+            if norm_suite == "deepfake" and has_img_nn
+            else "Optical ELA + 2D-FFT + Haar Face Forensics"
             if norm_suite == "deepfake"
-            else ("60% Max(Visual, OCR-Text) + 40% Mean(Visual, OCR-Text)" if text_res else "Vision Deepfake Net + ELA Splice + Texture")
+            else (
+                "60% Max(Visual, OCR-Text) + 40% Mean(Visual, OCR-Text)"
+                if text_res
+                else ("Vision Deepfake Net + ELA Splice + Texture" if has_img_nn else "OpenCV ELA + 2D-FFT Spectral Forensics")
+            )
         ),
         "inferenceMs": img_meta.get("inferenceMs", 0),
     }
@@ -665,13 +689,15 @@ async def analyze_audio(
     audio_name = file.filename if file and file.filename else "Audio clip"
     display_text = combined_text or f"[Acoustic deepfake inspection on {audio_name} — no intelligible speech transcript]"
 
+    has_aud_nn = audio_meta.get("deepfakeWav2VecProb") is not None
+    aud_core_label = "PyTorch AudioSpoofNet + Wav2Vec2-LA" if has_aud_nn else "Acoustic 88-dim LFCC & Spectral DSP"
     base_summary = {
-        "primaryEngine": "PyTorch AudioSpoofNet + Wav2Vec2-LA + Groq Whisper ASR",
+        "primaryEngine": f"{aud_core_label} + Groq Whisper ASR" if whisper_text else aud_core_label,
         "secondaryModels": list(audio_meta.get("modelsUsed", [])) + (["PyTorch ResidualMLP Transcript Check"] if text_res else []),
         "fusionFormula": (
-            "AudioSpoofNet + Wav2Vec2-LA + LFCC/ZCR Voice Clone Calibration"
+            (f"{aud_core_label} + LFCC/ZCR Voice Clone Calibration" if has_aud_nn else "Acoustic LFCC + ZCR & Spectral Flatness DSP")
             if norm_suite == "fake_audio"
-            else ("65% Max(Audio, Transcript) + 35% Min(Audio, Transcript)" if text_res else "AudioSpoofNet + Wav2Vec2-LA + LFCC/ZCR DSP")
+            else (f"65% Max(Audio, Transcript) + 35% Min(Audio, Transcript)" if text_res else f"{aud_core_label} + LFCC/ZCR DSP")
         ),
         "inferenceMs": audio_meta.get("inferenceMs", 0),
     }
@@ -868,17 +894,22 @@ async def analyze_video(
     video_name = file.filename if file and file.filename else "Video clip"
     display_text = combined_text or f"[Multimodal video inspection on {video_name} — no spoken transcript or screen text]"
 
+    has_vid_nn = vid_meta.get("deepfakeVitProb") is not None
     base_summary = {
         "primaryEngine": (
             "News Video OCR + Groq Whisper ASR + Live News + Deepfake Check"
             if norm_suite == "verify_news"
-            else "Deepfake Vision Net + Temporal Flicker + AudioSpoofNet"
+            else (
+                "Deepfake Vision Net + Temporal Flicker + Audio Forensics"
+                if has_vid_nn
+                else "OpenCV Temporal Flicker + Haar Face Mesh + Audio DSP"
+            )
         ),
         "secondaryModels": list(vid_meta.get("modelsUsed", [])) + (["PyTorch ResidualMLP Claim Check"] if text_res else []),
         "fusionFormula": (
-            "Keyframe Deepfake + Temporal Disparity + Audio Track Calibration"
+            ("Keyframe Deepfake + Temporal Disparity + Audio Track Calibration" if has_vid_nn else "OpenCV Temporal Disparity + Sharpness Ratio + Audio DSP")
             if norm_suite == "deepfake"
-            else ("65% Max(Video+Audio, OCR+Speech+Text) + 35% Min" if text_res else "Vision Deepfake + Temporal Disparity + Audio Track")
+            else ("65% Max(Video+Audio, OCR+Speech+Text) + 35% Min" if text_res else "Vision + Temporal Disparity + Audio Track")
         ),
         "inferenceMs": vid_meta.get("inferenceMs", 0),
     }
