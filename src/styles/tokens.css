@@ -1,0 +1,158 @@
+:root,
+[data-theme='light'] {
+  /* Luminous Pearlescent Daylight Palette */
+  --bg-canvas: #f5f7fc;
+  --bg-card: rgba(255, 255, 255, 0.72);
+  --bg-card-strong: rgba(255, 255, 255, 0.88);
+  --bg-card-solid: #ffffff;
+  --bg-input: rgba(255, 255, 255, 0.92);
+  --bg-subtle: rgba(15, 23, 42, 0.045);
+
+  /* Ink Hierarchy */
+  --text-primary: #0f172a;
+  --text-secondary: #334155;
+  --text-muted: #64748b;
+
+  /* Glassmorphism */
+  --glass-bg: rgba(255, 255, 255, 0.7);
+  --glass-bg-strong: rgba(255, 255, 255, 0.88);
+  --glass-border: rgba(255, 255, 255, 0.92);
+  --glass-outline: rgba(15, 23, 42, 0.08);
+  --glass-blur: 28px;
+  --glass-shadow:
+    0 20px 48px -16px rgba(15, 23, 42, 0.1),
+    0 4px 14px -4px rgba(15, 23, 42, 0.05),
+    inset 0 1px 0 0 rgba(255, 255, 255, 0.95);
+
+  --btn-primary-bg: #0f172a;
+  --btn-primary-text: #ffffff;
+  --btn-primary-hover: #1e293b;
+
+  /* ChatGPT-inspired Workspace Surfaces (Light) */
+  --gpt-sidebar: #f9f9f9;
+  --gpt-main: #ffffff;
+  --gpt-surface: #f4f4f4;
+  --gpt-composer: #ffffff;
+  --gpt-user-bubble: #f4f4f4;
+  --gpt-border: rgba(13, 13, 13, 0.08);
+  --gpt-hover: rgba(13, 13, 13, 0.05);
+}
+
+[data-theme='light'][data-space-fx='on'] {
+  --gpt-sidebar: rgba(249, 250, 253, 0.72);
+  --gpt-main: rgba(255, 255, 255, 0.44);
+  --gpt-surface: rgba(244, 246, 252, 0.78);
+  --gpt-composer: rgba(255, 255, 255, 0.88);
+  --gpt-user-bubble: rgba(244, 246, 252, 0.88);
+}
+
+[data-theme='dark'] {
+  /* Deep Space Cosmic Obsidian Palette */
+  --bg-canvas: #04060d;
+  --bg-card: rgba(12, 17, 34, 0.68);
+  --bg-card-strong: rgba(11, 16, 32, 0.86);
+  --bg-card-solid: #0c1122;
+  --bg-input: rgba(6, 10, 22, 0.78);
+  --bg-subtle: rgba(255, 255, 255, 0.06);
+
+  /* Crisp Starlight Ink */
+  --text-primary: #f8fafc;
+  --text-secondary: #cbd5e1;
+  --text-muted: #94a3b8;
+
+  /* Space Frosted Glass */
+  --glass-bg: rgba(12, 17, 34, 0.66);
+  --glass-bg-strong: rgba(10, 15, 30, 0.86);
+  --glass-border: rgba(255, 255, 255, 0.12);
+  --glass-outline: rgba(148, 163, 184, 0.09);
+  --glass-blur: 28px;
+  --glass-shadow:
+    0 24px 56px -16px rgba(0, 0, 0, 0.75),
+    inset 0 1px 0 0 rgba(255, 255, 255, 0.14);
+
+  --btn-primary-bg: #f8fafc;
+  --btn-primary-text: #0f172a;
+  --btn-primary-hover: #e2e8f0;
+
+  /* ChatGPT-inspired Workspace Surfaces (Dark) */
+  --gpt-sidebar: #171717;
+  --gpt-main: #212121;
+  --gpt-surface: #2a2a2a;
+  --gpt-composer: #2f2f2f;
+  --gpt-user-bubble: #2f2f2f;
+  --gpt-border: rgba(255, 255, 255, 0.09);
+  --gpt-hover: rgba(255, 255, 255, 0.07);
+}
+
+[data-theme='dark'][data-space-fx='on'] {
+  --gpt-sidebar: rgba(12, 16, 28, 0.74);
+  --gpt-main: rgba(14, 18, 30, 0.46);
+  --gpt-surface: rgba(26, 32, 48, 0.76);
+  --gpt-composer: rgba(30, 35, 48, 0.86);
+  --gpt-user-bubble: rgba(34, 40, 56, 0.86);
+}
+
+:root {
+  --font-display: 'Sora', 'Plus Jakarta Sans', 'Noto Sans Devanagari', system-ui, sans-serif;
+  --font-sans: 'Inter', 'Plus Jakarta Sans', 'Noto Sans Devanagari', system-ui, -apple-system, sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, monospace;
+  --safe-top: env(safe-area-inset-top, 0px);
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+.noise-overlay {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 45;
+  opacity: 0.022;
+  background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 200 200' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.78' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+}
+
+.glass-surface {
+  position: relative;
+  background: var(--glass-bg);
+  backdrop-filter: blur(var(--glass-blur)) saturate(170%);
+  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(170%);
+  border: 1px solid var(--glass-border);
+  box-shadow:
+    0 0 0 1px var(--glass-outline),
+    var(--glass-shadow);
+}
+
+.glass-surface-strong {
+  position: relative;
+  background: var(--glass-bg-strong);
+  backdrop-filter: blur(34px) saturate(180%);
+  -webkit-backdrop-filter: blur(34px) saturate(180%);
+  border: 1px solid var(--glass-border);
+  box-shadow:
+    0 0 0 1px var(--glass-outline),
+    var(--glass-shadow);
+}
+
+@supports not (backdrop-filter: blur(1px)) {
+  .glass-surface,
+  .glass-surface-strong {
+    background: var(--bg-card-solid);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+[data-reduced-motion='true'] *,
+[data-reduced-motion='true'] *::before,
+[data-reduced-motion='true'] *::after {
+  animation-duration: 0.01ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.01ms !important;
+}

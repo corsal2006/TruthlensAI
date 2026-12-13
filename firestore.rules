@@ -1,0 +1,263 @@
+rules_version = '2';
+
+// ===============================================================
+// Assumed Data Model
+// ===============================================================
+//
+// This security rules file enforces strict per-user ownership and
+// schema validation for SatyaCheck (TruthLens) on Cloud Firestore.
+//
+// Collection: users
+// Document ID: {userId} (matches Firebase Auth request.auth.uid)
+// Fields:
+//   - uid: string (required, immutable, must equal {userId} & request.auth.uid)
+//   - name: string (required, 1..120 chars)
+//   - email: string (required, 1..200 chars)
+//   - provider: string (required, enum: 'email' | 'google' | 'guest')
+//   - isGuest: bool (required)
+//   - avatarUrl: string | null (optional, http/https URL <= 2048 chars or null)
+//   - uiLanguage: string (optional, enum: 'en' | 'hi' | 'mr')
+//   - theme: string (optional, enum: 'light' | 'dark')
+//   - effectsIntensity: string (optional, enum: 'high' | 'balanced' | 'minimal')
+//   - reducedMotion: bool (optional)
+//   - updatedAt: string (optional, ISO timestamp string <= 64 chars)
+//
+// Subcollection: users/{userId}/checks
+// Document ID: {checkId}
+// Fields:
+//   - userId: string (required, immutable, must equal {userId} & request.auth.uid)
+//   - id: string (required, immutable, 1..64 chars)
+//   - createdAt: string (required, immutable, <= 64 chars)
+//   - modality: string (required, enum: 'text' | 'link' | 'image' | 'audio' | 'video')
+//   - riskScore: number (required, 0..100)
+//   - reliabilityScore: number (required, 0..100)
+//   - riskLevel: string (required, enum: 'Low' | 'Medium' | 'High')
+//   - confidence: number (required, 0..100)
+//   - language: string (required, enum: 'Hindi' | 'Marathi' | 'English' | 'Hinglish')
+//   - inputPreview: string (required, <= 500 chars)
+//   - originalText: string (required, <= 16000 chars)
+//   - explanation: string (required, <= 4000 chars)
+//   - highlightedPhrases: list (optional, <= 50 items)
+//   - matchedFactCheck: map | null (optional, structured fact-check reference)
+//   - modalityScores: map (optional, text/image/audio/video nullable scores 0..100)
+//   - fileName: string | null (optional, <= 512 chars)
+//   - forensics: map | null (optional, bounded visual/audio/video metrics & previews)
+//   - evidenceFactors: list (optional, <= 50 items)
+//   - tokenAttributions: list (optional, <= 100 items)
+//   - liveLinkInfo: map | null (optional, bounded HTTP/TLS probe metadata)
+//   - liveVerification: map | null (optional, bounded live news & LLM verdict payload)
+//   - modelSummary: map | null (optional, engine metadata)
+//   - engineSource: string (optional, enum: 'fastapi-ml' | 'local-fallback')
+//   - savedAt: timestamp (optional, serverTimestamp())
+//
+// ===============================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+
+    // Check if the request comes from an authenticated Firebase Auth user
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    // Check if the authenticated user owns the path {userId}
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    // Verify UID field on create matches authenticated user when present
+    function uidUnchanged() {
+      return !('uid' in request.resource.data) ||
+        request.resource.data.uid == request.auth.uid;
+    }
+
+    // Ensure UID field is not modified on update
+    function uidNotModified() {
+      return !('uid' in request.resource.data) ||
+        request.resource.data.uid == resource.data.uid;
+    }
+
+    // Validate required fields exist on the resulting document
+    function hasRequiredFields(fields) {
+      return request.resource.data.keys().hasAll(fields);
+    }
+
+    // Enforce strict schema by forbidding undocumented extraneous fields
+    function hasOnlyAllowedFields(fields) {
+      return request.resource.data.keys().hasOnly(fields);
+    }
+
+    // Ensure immutable fields cannot be altered after creation
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    // Validate HTTP/HTTPS URL format
+    function isValidUrl(url) {
+      return url is string &&
+        (url.matches('^https://.*') || url.matches('^http://.*'));
+    }
+
+    // Validate bounded list length
+    function isValidList(listVal, maxSize) {
+      return listVal is list && listVal.size() <= maxSize;
+    }
+
+    // ===============================================================
+    // Domain Validators (Used in BOTH create and update)
+    // ===============================================================
+
+    function isValidUser(userId, data) {
+      return hasOnlyAllowedFields([
+          'uid', 'name', 'email', 'avatarUrl', 'provider', 'isGuest',
+          'uiLanguage', 'theme', 'effectsIntensity', 'reducedMotion', 'updatedAt'
+        ]) &&
+        hasRequiredFields(['uid', 'name', 'email', 'provider', 'isGuest']) &&
+        data.uid is string &&
+        data.uid == userId &&
+        data.uid == request.auth.uid &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
+        data.email is string && data.email.size() >= 1 && data.email.size() <= 200 &&
+        data.provider in ['email', 'google', 'guest'] &&
+        data.isGuest is bool &&
+        (!('avatarUrl' in data) || data.avatarUrl == null ||
+          (isValidUrl(data.avatarUrl) && data.avatarUrl.size() <= 2048)) &&
+        (!('uiLanguage' in data) || data.uiLanguage in ['en', 'hi', 'mr']) &&
+        (!('theme' in data) || data.theme in ['light', 'dark']) &&
+        (!('effectsIntensity' in data) || data.effectsIntensity in ['high', 'balanced', 'minimal']) &&
+        (!('reducedMotion' in data) || data.reducedMotion is bool) &&
+        (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 64));
+    }
+
+    function isValidCheckMediaAndLink(data) {
+      return (!('modalityScores' in data) || (
+          data.modalityScores is map &&
+          data.modalityScores.keys().hasOnly(['text', 'image', 'audio', 'video']) &&
+          (!('text' in data.modalityScores) || data.modalityScores.text == null || (data.modalityScores.text is number && data.modalityScores.text >= 0 && data.modalityScores.text <= 100)) &&
+          (!('image' in data.modalityScores) || data.modalityScores.image == null || (data.modalityScores.image is number && data.modalityScores.image >= 0 && data.modalityScores.image <= 100)) &&
+          (!('audio' in data.modalityScores) || data.modalityScores.audio == null || (data.modalityScores.audio is number && data.modalityScores.audio >= 0 && data.modalityScores.audio <= 100)) &&
+          (!('video' in data.modalityScores) || data.modalityScores.video == null || (data.modalityScores.video is number && data.modalityScores.video >= 0 && data.modalityScores.video <= 100))
+        )) &&
+        (!('forensics' in data) || data.forensics == null || (
+          data.forensics is map &&
+          data.forensics.keys().hasOnly([
+            'elaPreviewUrl', 'faceOverlayUrl', 'facesDetected', 'elaHotspotRatio',
+            'laplacianVariance', 'deepfakeVitProb', 'audioWav2VecProb', 'spectralFlatness',
+            'zcrStd', 'temporalFlicker', 'sharpnessRatio', 'ocrText', 'audioTranscript',
+            'audioDurationSec', 'audioTrackPresent', 'videoFramesSampled'
+          ]) &&
+          (!('elaPreviewUrl' in data.forensics) || data.forensics.elaPreviewUrl == null || (data.forensics.elaPreviewUrl is string && data.forensics.elaPreviewUrl.size() <= 80000)) &&
+          (!('faceOverlayUrl' in data.forensics) || data.forensics.faceOverlayUrl == null || (data.forensics.faceOverlayUrl is string && data.forensics.faceOverlayUrl.size() <= 80000)) &&
+          (!('ocrText' in data.forensics) || data.forensics.ocrText == null || (data.forensics.ocrText is string && data.forensics.ocrText.size() <= 16000)) &&
+          (!('audioTranscript' in data.forensics) || data.forensics.audioTranscript == null || (data.forensics.audioTranscript is string && data.forensics.audioTranscript.size() <= 16000))
+        )) &&
+        (!('liveLinkInfo' in data) || data.liveLinkInfo == null || (
+          data.liveLinkInfo is map &&
+          data.liveLinkInfo.keys().hasOnly([
+            'host', 'resolvedUrl', 'finalUrl', 'httpStatus', 'tlsHttps',
+            'reachable', 'redirectCount', 'pageTitle', 'hasPasswordOrOtpForm', 'error'
+          ]) &&
+          (!('resolvedUrl' in data.liveLinkInfo) || (data.liveLinkInfo.resolvedUrl is string && data.liveLinkInfo.resolvedUrl.size() <= 2048)) &&
+          (!('finalUrl' in data.liveLinkInfo) || data.liveLinkInfo.finalUrl == null || (data.liveLinkInfo.finalUrl is string && data.liveLinkInfo.finalUrl.size() <= 2048))
+        ));
+    }
+
+    function isValidCheckVerificationMeta(data) {
+      return (!('highlightedPhrases' in data) || isValidList(data.highlightedPhrases, 50)) &&
+        (!('evidenceFactors' in data) || isValidList(data.evidenceFactors, 50)) &&
+        (!('tokenAttributions' in data) || isValidList(data.tokenAttributions, 100)) &&
+        (!('fileName' in data) || data.fileName == null || (data.fileName is string && data.fileName.size() <= 512)) &&
+        (!('matchedFactCheck' in data) || data.matchedFactCheck == null || (
+          data.matchedFactCheck is map &&
+          data.matchedFactCheck.keys().hasOnly(['source', 'claim', 'verdict', 'url', 'publishedAt', 'similarity']) &&
+          (!('url' in data.matchedFactCheck) || (data.matchedFactCheck.url is string && data.matchedFactCheck.url.size() <= 2048))
+        )) &&
+        (!('liveVerification' in data) || data.liveVerification == null || (
+          data.liveVerification is map &&
+          data.liveVerification.keys().hasOnly([
+            'verdictLabel', 'aiRiskScore', 'confidence', 'claimExtracted',
+            'rationale', 'evidencePoints', 'citedArticles', 'recommendedAction',
+            'queryUsed', 'fetchedAt', 'model'
+          ]) &&
+          (!('rationale' in data.liveVerification) || (data.liveVerification.rationale is string && data.liveVerification.rationale.size() <= 8000)) &&
+          (!('claimExtracted' in data.liveVerification) || (data.liveVerification.claimExtracted is string && data.liveVerification.claimExtracted.size() <= 2000)) &&
+          (!('evidencePoints' in data.liveVerification) || isValidList(data.liveVerification.evidencePoints, 20)) &&
+          (!('citedArticles' in data.liveVerification) || isValidList(data.liveVerification.citedArticles, 20))
+        )) &&
+        (!('modelSummary' in data) || data.modelSummary == null || (
+          data.modelSummary is map &&
+          data.modelSummary.keys().hasOnly(['primaryEngine', 'secondaryModels', 'fusionFormula', 'inferenceMs']) &&
+          (!('secondaryModels' in data.modelSummary) || isValidList(data.modelSummary.secondaryModels, 20))
+        )) &&
+        (!('engineSource' in data) || data.engineSource in ['fastapi-ml', 'local-fallback']) &&
+        (!('savedAt' in data) || data.savedAt is timestamp);
+    }
+
+    function isValidCheck(userId, data) {
+      return hasOnlyAllowedFields([
+          'userId', 'id', 'createdAt', 'modality', 'riskScore', 'reliabilityScore',
+          'riskLevel', 'confidence', 'language', 'inputPreview', 'originalText',
+          'explanation', 'highlightedPhrases', 'matchedFactCheck', 'modalityScores',
+          'fileName', 'forensics', 'evidenceFactors', 'tokenAttributions',
+          'liveLinkInfo', 'liveVerification', 'modelSummary', 'engineSource', 'savedAt'
+        ]) &&
+        hasRequiredFields([
+          'userId', 'id', 'createdAt', 'modality', 'riskScore', 'reliabilityScore',
+          'riskLevel', 'confidence', 'language', 'inputPreview', 'originalText', 'explanation'
+        ]) &&
+        data.userId is string &&
+        data.userId == userId &&
+        data.userId == request.auth.uid &&
+        data.id is string && data.id.size() >= 1 && data.id.size() <= 64 &&
+        data.createdAt is string && data.createdAt.size() <= 64 &&
+        data.modality in ['text', 'link', 'image', 'audio', 'video'] &&
+        data.riskScore is number && data.riskScore >= 0 && data.riskScore <= 100 &&
+        data.reliabilityScore is number && data.reliabilityScore >= 0 && data.reliabilityScore <= 100 &&
+        data.riskLevel in ['Low', 'Medium', 'High'] &&
+        data.confidence is number && data.confidence >= 0 && data.confidence <= 100 &&
+        data.language in ['Hindi', 'Marathi', 'English', 'Hinglish'] &&
+        data.inputPreview is string && data.inputPreview.size() <= 500 &&
+        data.originalText is string && data.originalText.size() <= 16000 &&
+        data.explanation is string && data.explanation.size() <= 4000 &&
+        isValidCheckMediaAndLink(data) &&
+        isValidCheckVerificationMeta(data);
+    }
+
+    // ===============================================================
+    // Collection Rules
+    // ===============================================================
+
+    // User profile & preferences (private PII: strict owner-only access)
+    match /users/{userId} {
+      allow read, delete: if isOwner(userId);
+      allow create: if isOwner(userId) &&
+        uidUnchanged() &&
+        isValidUser(userId, request.resource.data);
+      allow update: if isOwner(userId) &&
+        uidNotModified() &&
+        isValidUser(userId, request.resource.data) &&
+        areImmutableFieldsUnchanged(['uid']);
+
+      // Per-user verification history checks
+      match /checks/{checkId} {
+        allow read, delete: if isOwner(userId);
+        allow create: if isOwner(userId) &&
+          isValidCheck(userId, request.resource.data);
+        allow update: if isOwner(userId) &&
+          isValidCheck(userId, request.resource.data) &&
+          areImmutableFieldsUnchanged(['userId', 'id', 'createdAt']);
+      }
+    }
+
+    // ===============================================================
+    // Default Deny Catch-All
+    // ===============================================================
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

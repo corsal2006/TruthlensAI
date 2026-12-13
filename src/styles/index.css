@@ -1,0 +1,129 @@
+@import "tailwindcss";
+@import "./tokens.css";
+
+@custom-variant dark (&:where([data-theme=dark], [data-theme=dark] *));
+
+@layer base {
+  html {
+    background-color: var(--bg-canvas);
+    color: var(--text-primary);
+    font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    overflow-x: clip;
+    min-height: 100%;
+    transition: background-color 0.35s ease, color 0.25s ease;
+    font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+  }
+
+  body {
+    background-color: transparent;
+    color: var(--text-primary);
+    font-family: var(--font-sans);
+    overflow-x: clip;
+    min-height: 100%;
+  }
+
+  h1,
+  h2,
+  h3,
+  h4,
+  .font-display {
+    font-family: var(--font-display);
+    letter-spacing: -0.03em;
+  }
+
+  .font-mono {
+    font-family: var(--font-mono);
+  }
+
+  :focus-visible {
+    outline: 2px solid #0284c7;
+    outline-offset: 2px;
+  }
+}
+
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(100, 116, 139, 0.3);
+  border-radius: 999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(100, 116, 139, 0.5);
+}
+
+.text-gradient-brand {
+  background: linear-gradient(120deg, #0f172a 0%, #0284c7 48%, #059669 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+[data-theme='dark'] .text-gradient-brand {
+  background: linear-gradient(120deg, #ffffff 0%, #38bdf8 48%, #34d399 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.hide-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+.hide-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+.min-h-dvh-safe {
+  min-height: 100dvh;
+}
+
+.gpt-sidebar {
+  background-color: var(--gpt-sidebar);
+  border-color: var(--gpt-border);
+}
+
+[data-space-fx='on'] .gpt-sidebar,
+[data-space-fx='on'] .gpt-composer {
+  backdrop-filter: blur(16px) saturate(140%);
+  -webkit-backdrop-filter: blur(16px) saturate(140%);
+}
+
+.gpt-main {
+  background-color: var(--gpt-main);
+  transition: background-color 0.25s ease;
+}
+
+.gpt-composer {
+  background-color: var(--gpt-composer);
+  border: 1px solid var(--gpt-border);
+  box-shadow: 0 4px 24px -4px rgba(15, 23, 42, 0.08), 0 1px 4px rgba(15, 23, 42, 0.04);
+}
+
+[data-theme='dark'] .gpt-composer {
+  box-shadow: 0 8px 30px -6px rgba(0, 0, 0, 0.45);
+}
+
+.gpt-user-bubble {
+  background-color: var(--gpt-user-bubble);
+  border: 1px solid var(--gpt-border);
+}
+
+.overflow-wrap-anywhere {
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}

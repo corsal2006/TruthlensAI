@@ -1,0 +1,8 @@
+project-includes = ["backend"]
+project-excludes = ["backend/data/raw/**"]
+search-path = ["."]
+python-version = "3.10"
+python-interpreter-path = "C:\\Users\\megha\\AppData\\Local\\Programs\\Python\\Python310\\python.exe"
+site-package-path = [
+  "C:\\Users\\megha\\AppData\\Local\\Programs\\Python\\Python310\\lib\\site-packages",
+]
