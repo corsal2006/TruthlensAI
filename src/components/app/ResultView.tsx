@@ -59,6 +59,7 @@ function getReliabilitySummary(result: AnalysisResult, uiLanguage: UILanguage = 
         'bg-amber-50/90 dark:bg-amber-500/12 border-amber-200 dark:border-amber-400/30 text-amber-950 dark:text-amber-100',
       pillClass: 'bg-amber-500 text-slate-950',
       Icon: AlertTriangle,
+      isInconclusive: true,
     };
   }
   const isVisualDeepfake = result.suite === 'deepfake' || (result.modality === 'image' && !result.forensics?.ocrText);
@@ -99,6 +100,7 @@ function getReliabilitySummary(result: AnalysisResult, uiLanguage: UILanguage = 
         'bg-rose-50/90 dark:bg-rose-500/12 border-rose-200 dark:border-rose-400/30 text-rose-900 dark:text-rose-100',
       pillClass: 'bg-rose-600 text-white',
       Icon: ShieldAlert,
+      isInconclusive: false,
     };
   }
 
@@ -116,6 +118,7 @@ function getReliabilitySummary(result: AnalysisResult, uiLanguage: UILanguage = 
         'bg-amber-50/90 dark:bg-amber-500/12 border-amber-200 dark:border-amber-400/30 text-amber-950 dark:text-amber-100',
       pillClass: 'bg-amber-500 text-slate-950',
       Icon: HelpCircle,
+      isInconclusive: false,
     };
   }
 
@@ -134,6 +137,7 @@ function getReliabilitySummary(result: AnalysisResult, uiLanguage: UILanguage = 
       'bg-emerald-50/90 dark:bg-emerald-500/12 border-emerald-200 dark:border-emerald-400/30 text-emerald-950 dark:text-emerald-100',
     pillClass: 'bg-emerald-600 text-white',
     Icon: CheckCircle2,
+    isInconclusive: false,
   };
 }
 
@@ -167,7 +171,9 @@ function downloadShareCard(result: AnalysisResult, uiLanguage: UILanguage = 'en'
   ctx.fillStyle = '#0f172a';
   ctx.font = 'bold 22px sans-serif';
   ctx.fillText(
-    `Authenticity/Trust: ${summary.reliability}%   ·   Fake/Risk Score: ${summary.risk}%   ·   Confidence: ${result.confidence}%`,
+    summary.isInconclusive
+      ? 'Status: INCONCLUSIVE · Neural Detector Unavailable (Heuristic Evidence Only)'
+      : `Authenticity/Trust: ${summary.reliability}%   ·   Fake/Risk Score: ${summary.risk}%   ·   Confidence: ${result.confidence ?? 'N/A'}%`,
     54,
     182
   );
@@ -213,7 +219,10 @@ export function ResultView({ result, onReset }: ResultViewProps) {
   const VerdictIcon = relSummary.Icon;
 
   const handleCopy = async () => {
-    const summary = `TruthLens AI: ${relSummary.headline}\n${relSummary.reliability}${rCopy.authenticTrustBadge} | ${relSummary.risk}% | ${UI_COPY[uiLanguage].gauge.confidenceLabel} ${result.confidence}%\n${result.explanation}`;
+    const scoreLine = relSummary.isInconclusive
+      ? 'INCONCLUSIVE | Neural Detector Unavailable'
+      : `${relSummary.reliability}${rCopy.authenticTrustBadge} | ${relSummary.risk}%${typeof result.confidence === 'number' ? ` | ${UI_COPY[uiLanguage].gauge.confidenceLabel} ${result.confidence}%` : ''}`;
+    const summary = `TruthLens AI: ${relSummary.headline}\n${scoreLine}\n${result.explanation}`;
     try {
       await navigator.clipboard.writeText(summary);
       setCopied(true);
@@ -254,7 +263,9 @@ export function ResultView({ result, onReset }: ResultViewProps) {
                   {relSummary.headline}
                 </h2>
                 <span className="rounded-full bg-white/85 dark:bg-slate-950/60 border border-current/20 px-2.5 py-0.5 text-[11px] font-bold tabular-nums">
-                  {relSummary.reliability}{rCopy.authenticTrustBadge}
+                  {relSummary.isInconclusive
+                    ? 'INCONCLUSIVE · Neural N/A'
+                    : `${relSummary.reliability}${rCopy.authenticTrustBadge}`}
                 </span>
               </div>
               <p className="text-xs sm:text-[13px] opacity-90 leading-relaxed overflow-wrap-anywhere">
@@ -326,7 +337,11 @@ export function ResultView({ result, onReset }: ResultViewProps) {
                   <div className="flex items-center justify-between text-xs mb-1.5 gap-2">
                     <span className="text-slate-600 dark:text-slate-300 font-medium truncate">{m.label}</span>
                     <span className="font-mono font-semibold text-slate-900 dark:text-white tabular-nums shrink-0">
-                      {m.value !== null ? `${m.value}${rCopy.riskSuffix}` : rCopy.naLabel}
+                      {relSummary.isInconclusive && m.value !== null && m.label !== rCopy.metricClaim
+                        ? 'Inconclusive'
+                        : m.value !== null
+                          ? `${m.value}${rCopy.riskSuffix}`
+                          : rCopy.naLabel}
                     </span>
                   </div>
                   <div className="h-1.5 w-full rounded-full bg-slate-200 dark:bg-white/10 overflow-hidden">

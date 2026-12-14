@@ -6,7 +6,7 @@ import type { RiskLevel, UILanguage } from '../../types/satyacheck';
 interface RiskGaugeProps {
   score: number;
   level: RiskLevel;
-  confidence?: number;
+  confidence?: number | null;
   size?: number;
   inconclusive?: boolean;
 }
@@ -50,7 +50,7 @@ export function RiskGauge({ score, level, confidence = 88, size = 168, inconclus
   const gCopy = UI_COPY[uiLanguage].gauge;
   const meta = RISK_META[level];
   const levelLabel = inconclusive ? 'NEURAL UNAVAILABLE' : gCopy.labels[level];
-  const verdictShort = inconclusive ? 'Neural Detector Unavailable' : gCopy.verdictShort[level];
+  const verdictShort = inconclusive ? 'INCONCLUSIVE' : gCopy.verdictShort[level];
   const strokeWidth = 11;
   const radius = (size - strokeWidth) / 2;
   const circumference = 2 * Math.PI * radius;
@@ -108,7 +108,9 @@ export function RiskGauge({ score, level, confidence = 88, size = 168, inconclus
         <span className={`px-2.5 py-0.5 rounded-full border font-semibold ${meta.badgeBg}`} title={levelLabel}>
           {verdictShort}
         </span>
-        <span className="tabular-nums font-medium">{gCopy.confidenceLabel} {confidence}%</span>
+        {!inconclusive && typeof confidence === 'number' && (
+          <span className="tabular-nums font-medium">{gCopy.confidenceLabel} {confidence}%</span>
+        )}
       </div>
 
       <p className="text-[11px] text-center text-slate-500 dark:text-slate-400 leading-snug">

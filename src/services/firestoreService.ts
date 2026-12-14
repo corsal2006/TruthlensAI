@@ -102,7 +102,10 @@ export function sanitizeCheckForCloud(uid: string, result: AnalysisResult): Reco
     riskScore: safeScore,
     reliabilityScore: safeReliability,
     riskLevel: result.riskLevel,
-    confidence: Math.max(0, Math.min(100, Math.round(result.confidence))),
+    confidence:
+      typeof result.confidence === 'number' && !result.modelSummary?.neuralUnavailableInconclusive
+        ? Math.max(0, Math.min(100, Math.round(result.confidence)))
+        : 0,
     language: clampedLanguage,
     highlightedPhrases: (result.highlightedPhrases ?? []).slice(0, 50),
     matchedFactCheck: result.matchedFactCheck ?? null,

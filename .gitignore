@@ -48,3 +48,4 @@ backend/checkpoints/*
 !backend/checkpoints/link_artifacts.pkl.gz
 !backend/checkpoints/audio_lfcc_mlp.pt
 !backend/checkpoints/audio_lfcc_artifacts.pkl
+!backend/checkpoints/image_lite_mnv3.pt

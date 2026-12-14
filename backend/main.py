@@ -577,25 +577,45 @@ async def analyze_image(
     )
     has_img_nn = img_meta.get("deepfakeVitProb") is not None
     img_unavailable = bool(img_meta.get("neuralUnavailableInconclusive"))
-    base_summary = {
-        "primaryEngine": (
-            ("Multi-Backbone Deepfake Net + JPEG ELA" if has_img_nn else "OpenCV ELA + 2D-FFT + Haar Face Forensics (Neural Unavailable)")
-            + (" + Indic OCR" if ocr_text else "")
-        ),
-        "secondaryModels": list(img_meta.get("modelsUsed", [])) + (["PyTorch ResidualMLP Text Engine"] if text_res else []),
-        "fusionFormula": (
-            "Visual Deepfake & Tampering Calibration"
-            if norm_suite == "deepfake" and has_img_nn
-            else "Neural Vision Unavailable — Heuristic ELA & Spectral Forensics Only"
-            if norm_suite == "deepfake"
+    img_neural_status = str(img_meta.get("neuralStatus") or "unavailable")
+    img_engine_label = (
+        "Multi-Backbone Deepfake Net + JPEG ELA"
+        if img_neural_status == "ensemble_4bb"
+        else (
+            "PyTorch ImageLiteMobileNetNet (MobileNetV3 + Spectral) + JPEG ELA"
+            if img_neural_status == "mobilenetv3_dual_crop_spectral"
             else (
-                "60% Max(Visual, OCR-Text) + 40% Mean(Visual, OCR-Text)"
-                if text_res
-                else ("Vision Deepfake Net + ELA Splice + Texture" if has_img_nn else "OpenCV ELA + 2D-FFT Spectral Forensics (Neural Unavailable)")
+                "ViT Deepfake Vision Transformer + JPEG ELA"
+                if has_img_nn
+                else "OpenCV ELA + 2D-FFT + Haar Face Forensics (Neural Unavailable)"
             )
-        ),
+        )
+    )
+    img_fusion_label = (
+        (
+            "MobileNetV3 Dual-Crop + 24-dim Spectral & ELA Calibration"
+            if img_neural_status == "mobilenetv3_dual_crop_spectral"
+            else "Visual Deepfake & Tampering Calibration"
+        )
+        if norm_suite == "deepfake" and has_img_nn
+        else "Neural Vision Unavailable — Heuristic ELA & Spectral Forensics Only"
+        if norm_suite == "deepfake"
+        else (
+            "60% Max(Visual, OCR-Text) + 40% Mean(Visual, OCR-Text)"
+            if text_res
+            else (
+                f"{img_engine_label} + Texture"
+                if has_img_nn
+                else "OpenCV ELA + 2D-FFT Spectral Forensics (Neural Unavailable)"
+            )
+        )
+    )
+    base_summary = {
+        "primaryEngine": img_engine_label + (" + Indic OCR" if ocr_text else ""),
+        "secondaryModels": list(img_meta.get("modelsUsed", [])) + (["PyTorch ResidualMLP Text Engine"] if text_res else []),
+        "fusionFormula": img_fusion_label,
         "neuralModelAvailable": has_img_nn or bool(text_res and norm_suite == "verify_news" and not has_face_deepfake),
-        "neuralStatus": img_meta.get("neuralStatus", "unavailable"),
+        "neuralStatus": img_neural_status,
         "neuralUnavailableInconclusive": img_unavailable and norm_suite == "deepfake",
         "unavailableReason": img_meta.get("unavailableReason"),
         "inferenceMs": img_meta.get("inferenceMs", 0),
@@ -622,7 +642,7 @@ async def analyze_image(
     )
 
     base_conf = (
-        38
+        None
         if (img_unavailable and norm_suite == "deepfake")
         else max(80, text_res["confidence"] if text_res and norm_suite != "deepfake" else round(max(76.0, abs(local_fused - 50) * 1.8)))
     )

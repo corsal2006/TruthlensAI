@@ -13,6 +13,7 @@ import numpy as np
 _FACTOR_NAME_TRANSLATIONS: dict[str, dict[str, str]] = {
     "hi": {
         "Multi-Backbone Deepfake Net (Haywood + DimaDF + SMOGY + Ateeqq)": "मल्टी-बैकबोन डीपफेक नेट (4 AI मॉडल)",
+        "ImageLiteMobileNetNet (MobileNetV3-Large Dual-Crop + Spectral)": "ImageLiteMobileNetNet (MobileNetV3 डुअल-क्रॉप + स्पेक्ट्रल)",
         "ViT Deepfake Vision Transformer": "ViT डीपफेक विज़न ट्रांसफॉर्मर",
         "Image Compression & Tampering Heatmap (ELA)": "इमेज कम्प्रेशन और छेड़छाड़ हीटमैप (ELA)",
         "Optical Grain, RGB Noise & 2D-FFT Spectrum": "ऑप्टिकल ग्रेन, RGB नॉइज़ और 2D-FFT स्पेक्ट्रम",
@@ -35,6 +36,7 @@ _FACTOR_NAME_TRANSLATIONS: dict[str, dict[str, str]] = {
     },
     "mr": {
         "Multi-Backbone Deepfake Net (Haywood + DimaDF + SMOGY + Ateeqq)": "मल्टी-बॅकबोन डीपफेक नेट (4 AI मॉडेल्स)",
+        "ImageLiteMobileNetNet (MobileNetV3-Large Dual-Crop + Spectral)": "ImageLiteMobileNetNet (MobileNetV3 ड्युअल-क्रॉप + स्पेक्ट्रल)",
         "ViT Deepfake Vision Transformer": "ViT डीपफेक व्हिजन ट्रान्सफॉर्मर",
         "Image Compression & Tampering Heatmap (ELA)": "इमेज कम्प्रेशन व छेडछाड हीटमॅप (ELA)",
         "Optical Grain, RGB Noise & 2D-FFT Spectrum": "ऑप्टिकल ग्रेन, RGB नॉईज आणि 2D-FFT स्पेक्ट्रम",
@@ -63,9 +65,9 @@ _PROOF_TRANSLATIONS: dict[str, dict[str, tuple[str, str]]] = {
         "Unencrypted Connection Warning": ("असुरक्षित HTTP कनेक्शन चेतावनी", "यह लिंक सुरक्षित HTTPS के बजाय बिना एन्क्रिप्शन वाले HTTP का उपयोग करता है।"),
         "OTP / Credential Trap Found": ("OTP / पासवर्ड जाल का पता चला", "लाइव लिंक जांच में संदिग्ध पासवर्ड, OTP या KYC फॉर्म मिला है।"),
         "Verified Web Domain": ("सत्यापित आधिकारिक वेब डोमेन", "डोमेन और HTTPS सुरक्षा जांच पूरी तरह सुरक्षित पाई गई।"),
-        "Why This Image Was Flagged As AI / Manipulated": ("यह इमेज AI निर्मित / छेड़छाड़ वाली क्यों मानी गई", "मल्टी-क्रॉप विज़न डिटेक्टर (Haywood + SMOGY + Ateeqq + DimaDF) और 2D-FFT/ELA विश्लेषण ने कृत्रिम जनरेटर या छेड़छाड़ के स्पष्ट संकेत पाए।"),
+        "Why This Image Was Flagged As AI / Manipulated": ("यह इमेज AI निर्मित / छेड़छाड़ वाली क्यों मानी गई", "मल्टी-क्रॉप विज़न डिटेक्टर और 2D-FFT/ELA विश्लेषण ने कृत्रिम जनरेटर या छेड़छाड़ के स्पष्ट संकेत पाए।"),
         "Why This Video Was Flagged As Deepfake": ("यह वीडियो डीपफेक क्यों माना गया", "कीफ्रेम और चेहरे के विश्लेषण में अस्वाभाविक ब्लेंडिंग, झिलमिलाहट या फेस-स्वैप के संकेत मिले हैं।"),
-        "Why This Image Verified As Real / Authentic": ("यह तस्वीर असली / प्रामाणिक क्यों पाई गई", "प्राकृतिक ऑप्टिकल ग्रेन, RGB सेंसर नॉइज़, समान JPEG कम्प्रेशन और सभी 4 विज़न डिटेक्टर इसे वास्तविक कैमरे की तस्वीर प्रमाणित करते हैं।"),
+        "Why This Image Verified As Real / Authentic": ("यह तस्वीर असली / प्रामाणिक क्यों पाई गई", "प्राकृतिक ऑप्टिकल ग्रेन, RGB सेंसर नॉइज़, समान JPEG कम्प्रेशन और मल्टी-क्रॉप न्यूरल विज़न डिटेक्टर इसे वास्तविक कैमरे की तस्वीर प्रमाणित करते हैं।"),
         "Why This Video Verified As Real / Authentic": ("यह वीडियो असली / प्रामाणिक क्यों पाया गया", "सभी फ्रेम में चेहरे की रोशनी, स्पष्टता और गति स्वाभाविक वास्तविक रिकॉर्डिंग से मेल खाती है।"),
         "Heavy Compression / Mixed Visual Signals": ("अधिक कम्प्रेशन / मिश्रित दृश्य संकेत", "सोशल मीडिया कम्प्रेशन के कारण बारीक विवरण धुंधले हुए हैं; नीचे ELA हीटमैप देखें।"),
         "AI Generator Signature In Metadata": ("मेटाडेटा में AI जनरेटर का निशान मिला", "फ़ाइल हेडर या EXIF डेटा में AI इमेज टूल का सिग्नेचर मौजूद है।"),
@@ -84,9 +86,9 @@ _PROOF_TRANSLATIONS: dict[str, dict[str, tuple[str, str]]] = {
         "Unencrypted Connection Warning": ("असुरक्षित HTTP कनेक्शन इशारा", "ही लिंक सुरक्षित HTTPS ऐवजी असुरक्षित HTTP वर उघडते."),
         "OTP / Credential Trap Found": ("OTP / पासवर्ड सापळा आढळला", "थेट तपासणीत संशयास्पद पासवर्ड, OTP किंवा KYC फॉर्म आढळला आहे."),
         "Verified Web Domain": ("प्रमाणित अधिकृत वेब डोमेन", "या वेब डोमेनने HTTPS आणि सुरक्षा तपासणी यशस्वीरीत्या पूर्ण केली."),
-        "Why This Image Was Flagged As AI / Manipulated": ("हा फोटो AI निर्मित / छेडछाड केलेला का ठरला", "मल्टी-क्रॉप व्हिजन डिटेक्टर (Haywood + SMOGY + Ateeqq + DimaDF) आणि 2D-FFT/ELA विश्लेषणात कृत्रिम निर्मितीचे स्पष्ट पुरावे आढळले."),
-        "Why This Video Was Flagged As Deepfake": ("हा व्हिडिओ डीपफेक का ठरला", "कीफ्रेम आणि चेहऱ्याच्या तपासणीत अस्वाभाविक ब्लेंडिंग, झिलमिलाट किंवा फेस-स्वॅप आढळले."),
-        "Why This Image Verified As Real / Authentic": ("हा फोटो खरा / अस्सल का ठरला", "नैसर्गिक ऑप्टिकल ग्रेन, RGB सेन्सर नॉईज, समान JPEG कम्प्रेशन आणि चारही व्हिजन मॉडेल्सनुसार हा खरा कॅमेरा फोटो आहे."),
+        "Why This Image Was Flagged As AI / Manipulated": ("हा फोटो AI निर्मित / छेडछाड केलेला का ठरला", "मल्टी-क्रॉप व्हिजन डिटेक्टर आणि 2D-FFT/ELA विश्लेषणात कृत्रिम निर्मितीचे स्पष्ट पुरावे आढळले."),
+        "Why This Video Was Flagged As Deepfake": ("हा व्हिडिओ डीपफेक का ठरला", "कीफ्रेम आणि चेहऱ्याच्या तपासणीत अस्वाभाविक ब्लेंडिंग, झिलमिलाट किंवा फेस-स्वैप आढळले."),
+        "Why This Image Verified As Real / Authentic": ("हा फोटो खरा / अस्सल का ठरला", "नैसर्गिक ऑप्टिकल ग्रेन, RGB सेन्सर नॉईज, समान JPEG कम्प्रेशन आणि मल्टी-क्रॉप न्यूरल व्हिजन मॉडेलनुसार हा खरा कॅमेरा फोटो आहे."),
         "Why This Video Verified As Real / Authentic": ("हा व्हिडिओ खरा / अस्सल का ठरला", "सर्व फ्रेम्समध्ये चेहऱ्यावरील प्रकाश, स्पष्टता आणि हालचाल नैसर्गिक कॅमेरा रेकॉर्डिंगशी जुळते."),
         "Heavy Compression / Mixed Visual Signals": ("जास्त कम्प्रेशन / मिश्र दृश्य संकेत", "सोशल मीडिया शेअरिंगमुळे बारकावे अस्पष्ट झाले आहेत; खाली ELA हीटमॅप तपासा."),
         "AI Generator Signature In Metadata": ("मेटाडेटा मध्ये AI जनरेटरची खूण", "फाइल मेटाडेटा मध्ये कृत्रिम AI इमेज टूलचा संदर्भ आढळला आहे."),
@@ -121,10 +123,11 @@ def localize_result_xai(payload: dict[str, Any], ui_language: str = "en") -> dic
             ef["name"] = name_map[orig_name]
         fid = str(ef.get("id") or "")
         if fid == "img-vit-deepfake":
+            is_lite = "mobilenetv3" in orig_name.lower() or "imagelitemobilenetnet" in orig_name.lower()
             ef["detail"] = (
-                f"4-मॉडल मल्टी-क्रॉप विज़न एन्सेम्बल ने पूरे फ्रेम व चेहरे पर {ef['score']}% AI/छेड़छाड़ संभावना आंकी।"
+                f"{'MobileNetV3 डुअल-क्रॉप + स्पेक्ट्रल CNN ने' if is_lite else '4-मॉडल मल्टी-क्रॉप विज़न एन्सेम्बल ने'} पूरे फ्रेम व चेहरे पर {ef['score']}% AI/छेड़छाड़ संभावना आंकी।"
                 if lang == "hi"
-                else f"4-मॉडेल मल्टी-क्रॉप व्हिजन एन्सेम्बलने पूर्ण फ्रेम व चेहऱ्यावर {ef['score']}% AI/छेडछाड शक्यता मोजली."
+                else f"{'MobileNetV3 ड्युअल-क्रॉप + स्पेक्ट्रल CNN ने' if is_lite else '4-मॉडेल मल्टी-क्रॉप व्हिजन एन्सेम्बलने'} पूर्ण फ्रेम व चेहऱ्यावर {ef['score']}% AI/छेडछाड शक्यता मोजली."
             )
         elif fid == "img-ela-splice":
             ef["detail"] = (
@@ -166,6 +169,8 @@ def localize_result_xai(payload: dict[str, Any], ui_language: str = "en") -> dic
     if not lv.get("rationale"):
         neural_unavail = bool((payload.get("modelSummary") or {}).get("neuralUnavailableInconclusive"))
         if modality in ("image", "video"):
+            neural_status = str((payload.get("modelSummary") or {}).get("neuralStatus") or "")
+            is_lite_img = modality == "image" and neural_status == "mobilenetv3_dual_crop_spectral"
             if neural_unavail:
                 payload["explanation"] = (
                     "सीमित 512MB क्लाउड सर्वर पर न्यूरल विज़न डीपफेक मॉडल उपलब्ध नहीं है; केवल EXIF और ELA जांच के आधार पर कोई निश्चित डीपफेक निर्णय नहीं दिया जा सकता।"
@@ -174,15 +179,15 @@ def localize_result_xai(payload: dict[str, Any], ui_language: str = "en") -> dic
                 )
             elif risk >= 65:
                 payload["explanation"] = (
-                    f"{'यह इमेज' if modality == 'image' else 'यह वीडियो'} AI निर्मित या संपादित प्रतीत होता है (विश्वसनीयता {reliability}%, AI जोखिम {risk}%)। 4-मॉडल मल्टी-क्रॉप विज़न जांच और स्पेक्ट्रल विश्लेषण के प्रमाण नीचे देखें।"
+                    f"{'यह इमेज' if modality == 'image' else 'यह वीडियो'} AI निर्मित या संपादित प्रतीत होता है (विश्वसनीयता {reliability}%, AI जोखिम {risk}%)। {'MobileNetV3 + स्पेक्ट्रल विज़न जांच' if is_lite_img else '4-मॉडल मल्टी-क्रॉप विज़न जांच'} और स्पेक्ट्रल विश्लेषण के प्रमाण नीचे देखें।"
                     if lang == "hi"
-                    else f"{'हा फोटो' if modality == 'image' else 'हा व्हिडिओ'} AI निर्मित किंवा छेडछाड केलेला आढळला (विश्वासार्हता {reliability}%, AI जोखीम {risk}%). खाली 4-मॉडेल पुरावे पहा."
+                    else f"{'हा फोटो' if modality == 'image' else 'हा व्हिडिओ'} AI निर्मित किंवा छेडछाड केलेला आढळला (विश्वासार्हता {reliability}%, AI जोखीम {risk}%). खाली {'MobileNetV3 + स्पेक्ट्रल व्हिजन पुरावे' if is_lite_img else '4-मॉडेल पुरावे'} पहा."
                 )
             elif risk < 35:
                 payload["explanation"] = (
-                    f"{'यह तस्वीर' if modality == 'image' else 'यह वीडियो'} असली और प्रामाणिक पाया गया (प्रामाणिकता {reliability}%, जोखिम {risk}%)। प्राकृतिक कैमरा टेक्सचर और सभी 4 विज़न मॉडल इसे सुरक्षित बताते हैं।"
+                    f"{'यह तस्वीर' if modality == 'image' else 'यह वीडियो'} असली और प्रामाणिक पाया गया (प्रामाणिकता {reliability}%, जोखिम {risk}%)। प्राकृतिक कैमरा टेक्सचर और {'MobileNetV3 विज़न मॉडल' if is_lite_img else 'सभी 4 विज़न मॉडल'} इसे सुरक्षित बताते हैं।"
                     if lang == "hi"
-                    else f"{'हा फोटो' if modality == 'image' else 'हा व्हिडिओ'} अस्सल आणि खरा आढळला (विश्वासार्हता {reliability}%, जोखीम {risk}%). नैसर्गिक कॅमेरा पोत व चारही मॉडेल्स सुसंगत आहेत."
+                    else f"{'हा फोटो' if modality == 'image' else 'हा व्हिडिओ'} अस्सल आणि खरा आढळला (विश्वासार्हता {reliability}%, जोखीम {risk}%). नैसर्गिक कॅमेरा पोत व {'MobileNetV3 व्हिजन मॉडेल' if is_lite_img else 'चारही मॉडेल्स'} सुसंगत आहेत."
                 )
         elif modality == "audio":
             if neural_unavail:
@@ -552,14 +557,14 @@ def fuse_with_live_verification(
     *,
     local_score: int,
     local_explanation: str,
-    local_confidence: int,
+    local_confidence: int | None,
     evidence_factors: list[dict[str, Any]],
     model_summary: dict[str, Any],
     live_res: dict[str, Any] | None,
     media_score: int | None = None,
     has_strong_local_cues: bool = False,
     trusted_safe: bool = False,
-) -> tuple[int, int, str, list[dict[str, Any]], dict[str, Any], dict[str, Any] | None]:
+) -> tuple[int, int | None, str, list[dict[str, Any]], dict[str, Any], dict[str, Any] | None]:
     """
     Fuse calibrated PyTorch/forensics local scores with real-time Google News + Groq
     reasoning verdicts while preserving synthetic media (deepfake) safety floors.
@@ -574,7 +579,7 @@ def fuse_with_live_verification(
     fc_hits = sum(1 for a in cited if a.get("isFactChecker"))
 
     fused = local_score
-    conf = local_confidence
+    conf: int | None = local_confidence
     if isinstance(ai_score_raw, int):
         if has_strong_local_cues and local_score >= 70:
             fused = max(local_score, round(ai_score_raw * 0.85 + local_score * 0.15))
@@ -625,7 +630,7 @@ def fuse_with_live_verification(
 
         ai_conf = live_res.get("confidence")
         if isinstance(ai_conf, int):
-            conf = max(local_confidence, ai_conf)
+            conf = max(local_confidence or 0, ai_conf)
 
         model_name = live_res.get("model") or "Groq Verifier"
         factor_detail = rationale or (

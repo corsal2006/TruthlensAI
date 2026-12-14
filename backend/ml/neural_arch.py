@@ -67,6 +67,124 @@ class ResidualMLP(nn.Module):
         return self.head(h).squeeze(-1)
 
 
+def _make_divisible(v: float, divisor: int = 8) -> int:
+    new_v = max(divisor, int(v + divisor / 2) // divisor * divisor)
+    if new_v < 0.9 * v:
+        new_v += divisor
+    return new_v
+
+
+class _ConvBNAct(nn.Sequential):
+    """Pure-PyTorch Conv2d + BatchNorm2d(eps=0.001, momentum=0.01) + activation matching torchvision MobileNetV3."""
+
+    def __init__(
+        self,
+        in_c: int,
+        out_c: int,
+        k: int = 3,
+        s: int = 1,
+        groups: int = 1,
+        act: nn.Module | None = None,
+    ) -> None:
+        layers: list[nn.Module] = [
+            nn.Conv2d(in_c, out_c, k, stride=s, padding=(k - 1) // 2, groups=groups, bias=False),
+            nn.BatchNorm2d(out_c, eps=0.001, momentum=0.01),
+        ]
+        if act is not None:
+            layers.append(act)
+        super().__init__(*layers)
+
+
+class _SqueezeExcite(nn.Module):
+    def __init__(self, in_c: int) -> None:
+        super().__init__()
+        sq_c = _make_divisible(in_c // 4, 8)
+        self.avgpool = nn.AdaptiveAvgPool2d(1)
+        self.fc1 = nn.Conv2d(in_c, sq_c, 1)
+        self.fc2 = nn.Conv2d(sq_c, in_c, 1)
+        self.activation = nn.ReLU()
+        self.scale_activation = nn.Hardsigmoid()
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        scale = self.fc2(self.activation(self.fc1(self.avgpool(x))))
+        return x * self.scale_activation(scale)
+
+
+class _InvertedResidual(nn.Module):
+    def __init__(self, in_c: int, exp_c: int, out_c: int, k: int, s: int, use_se: bool, nl: str) -> None:
+        super().__init__()
+        self.use_res_connect = s == 1 and in_c == out_c
+        act = (lambda: nn.Hardswish()) if nl == "HS" else (lambda: nn.ReLU(inplace=True))
+        layers: list[nn.Module] = []
+        if exp_c != in_c:
+            layers.append(_ConvBNAct(in_c, exp_c, k=1, s=1, act=act()))
+        layers.append(_ConvBNAct(exp_c, exp_c, k=k, s=s, groups=exp_c, act=act()))
+        if use_se:
+            layers.append(_SqueezeExcite(exp_c))
+        layers.append(_ConvBNAct(exp_c, out_c, k=1, s=1, act=None))
+        self.block = nn.Sequential(*layers)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        out = self.block(x)
+        return x + out if self.use_res_connect else out
+
+
+def build_mobilenet_v3_large_stem() -> nn.Sequential:
+    """Construct exact torchvision-compatible MobileNetV3-Large features stem without importing torchvision."""
+    cfgs = [
+        (16, 16, 16, 3, 1, False, "RE"),
+        (16, 64, 24, 3, 2, False, "RE"),
+        (24, 72, 24, 3, 1, False, "RE"),
+        (24, 72, 40, 5, 2, True, "RE"),
+        (40, 120, 40, 5, 1, True, "RE"),
+        (40, 120, 40, 5, 1, True, "RE"),
+        (40, 240, 80, 3, 2, False, "HS"),
+        (80, 200, 80, 3, 1, False, "HS"),
+        (80, 184, 80, 3, 1, False, "HS"),
+        (80, 184, 80, 3, 1, False, "HS"),
+        (80, 480, 112, 3, 1, True, "HS"),
+        (112, 672, 112, 3, 1, True, "HS"),
+        (112, 672, 160, 5, 2, True, "HS"),
+        (160, 960, 160, 5, 1, True, "HS"),
+        (160, 960, 160, 5, 1, True, "HS"),
+    ]
+    mods: list[nn.Module] = [_ConvBNAct(3, 16, k=3, s=2, act=nn.Hardswish())]
+    for in_c, exp_c, out_c, k, s, use_se, nl in cfgs:
+        mods.append(_InvertedResidual(in_c, exp_c, out_c, k, s, use_se, nl))
+    mods.append(_ConvBNAct(160, 960, k=1, s=1, act=nn.Hardswish()))
+    return nn.Sequential(*mods)
+
+
+class ImageLiteMobileNetNet(nn.Module):
+    """Compact Dual-Crop + Spectral Image Deepfake Classifier (<10MB FP16 checkpoint, Render 512MB safe)."""
+
+    def __init__(self, spec_dim: int = 24) -> None:
+        super().__init__()
+        self.backbone = build_mobilenet_v3_large_stem()
+        self.avgpool = nn.AdaptiveAvgPool2d(1)
+        self.head = nn.Sequential(
+            nn.LayerNorm(960 * 4 + spec_dim),
+            nn.Dropout(0.35),
+            nn.Linear(960 * 4 + spec_dim, 256),
+            nn.GELU(),
+            nn.Dropout(0.25),
+            nn.Linear(256, 1),
+        )
+
+    def forward_sequential(self, full_norm: torch.Tensor, crop_norm: torch.Tensor, spec_scaled: torch.Tensor) -> torch.Tensor:
+        """Run full-frame and focus-crop sequentially to halve peak activation RAM on Render 512MB tier."""
+        f1 = self.backbone(full_norm)
+        z1 = torch.cat([torch.flatten(self.avgpool(f1), 1), torch.flatten(nn.functional.adaptive_max_pool2d(f1, 1), 1)], dim=1)
+        del f1
+        f2 = self.backbone(crop_norm)
+        z2 = torch.cat([torch.flatten(self.avgpool(f2), 1), torch.flatten(nn.functional.adaptive_max_pool2d(f2, 1), 1)], dim=1)
+        del f2
+        return self.head(torch.cat([z1, z2, spec_scaled], dim=1)).squeeze(-1)
+
+    def forward(self, full_norm: torch.Tensor, crop_norm: torch.Tensor, spec_scaled: torch.Tensor) -> torch.Tensor:
+        return self.forward_sequential(full_norm, crop_norm, spec_scaled)
+
+
 def extract_url_lexical_features(url: str) -> list[float]:
     """Compute the 16 lexical, structural, and entropy features used by PhishingURLNet."""
     cand = url.strip()

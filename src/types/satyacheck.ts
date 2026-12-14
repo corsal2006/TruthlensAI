@@ -156,7 +156,7 @@ export interface AnalysisResult {
   riskScore: number; // 0 - 100 (misinformation / manipulation danger %)
   reliabilityScore?: number; // 0 - 100 (100 - riskScore)
   riskLevel: RiskLevel;
-  confidence: number; // 0 - 100
+  confidence: number | null; // 0 - 100 or null when neural detector unavailable
   language: SupportedLanguage;
   highlightedPhrases: HighlightedPhrase[];
   matchedFactCheck: MatchedFactCheck | null;

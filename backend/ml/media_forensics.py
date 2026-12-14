@@ -37,8 +37,10 @@ from PIL import Image
 
 from backend.ml.neural_arch import (
     CHECKPOINT_DIR,
+    ImageLiteMobileNetNet,
     ResidualMLP,
     extract_audio_dsp_features,
+    extract_focus_crop,
     extract_image_metadata_signals,
     extract_image_spectral_features,
     get_haar_face_cascade,
@@ -60,6 +62,11 @@ _VIT_UNAVAILABLE_REASON: str | None = None
 _IMAGE_NET_BUNDLE: tuple[Any, Any, Any, Any, Any, int] | None = None
 _IMAGE_NET_FAILED = False
 _IMAGE_NET_UNAVAILABLE_REASON: str | None = None
+_IMAGE_LITE_BUNDLE: tuple[Any, np.ndarray, np.ndarray] | None = None
+_IMAGE_LITE_FAILED = False
+_IMAGE_LITE_UNAVAILABLE_REASON: str | None = None
+_IMAGENET_MEAN = np.asarray([0.485, 0.456, 0.406], dtype=np.float32).reshape(3, 1, 1)
+_IMAGENET_STD = np.asarray([0.229, 0.224, 0.225], dtype=np.float32).reshape(3, 1, 1)
 _WAV2VEC_BUNDLE: tuple[Any, Any, int, Any, Any, Any] | None = None
 _WAV2VEC_FAILED = False
 _WAV2VEC_UNAVAILABLE_REASON: str | None = None
@@ -101,6 +108,9 @@ def get_media_model_status() -> dict[str, Any]:
         (CHECKPOINT_DIR / "image_deepfake_mlp.pt").exists()
         and (CHECKPOINT_DIR / "image_artifacts.pkl").exists()
     )
+    image_lite_ready = _IMAGE_LITE_BUNDLE is not None or (
+        CHECKPOINT_DIR / "image_lite_mnv3.pt"
+    ).exists()
     wav2vec_weights = CHECKPOINT_DIR / "wav2vec2_la_deepfake" / "model.safetensors"
     wav2vec_ready = _WAV2VEC_BUNDLE is not None or (
         wav2vec_weights.exists() and wav2vec_weights.stat().st_size > 350_000_000
@@ -112,6 +122,7 @@ def get_media_model_status() -> dict[str, Any]:
     vit_ready = _VIT_BUNDLE is not None
     return {
         "imageDeepfakeNetAvailable": image_net_ready,
+        "imageLiteNetAvailable": image_lite_ready,
         "vitFallbackLoaded": vit_ready,
         "wav2vecAudioAvailable": wav2vec_ready,
         "audioLfccNetAvailable": audio_lfcc_ready,
@@ -120,6 +131,7 @@ def get_media_model_status() -> dict[str, Any]:
             k: v
             for k, v in {
                 "imageDeepfakeNet": _IMAGE_NET_UNAVAILABLE_REASON,
+                "imageLiteNet": _IMAGE_LITE_UNAVAILABLE_REASON,
                 "vitDeepfake": _VIT_UNAVAILABLE_REASON,
                 "wav2vecAudio": _WAV2VEC_UNAVAILABLE_REASON,
                 "audioLfccNet": _AUDIO_LFCC_UNAVAILABLE_REASON,
@@ -441,9 +453,88 @@ def _predict_image_deepfake_batch(
         return probs, [{} for _ in pil_imgs], None, False
 
 
+def _get_image_lite_net() -> tuple[Any, np.ndarray, np.ndarray] | None:
+    """Load compact MobileNetV3-Large dual-crop + 24D spectral image deepfake classifier (<10 MB, zero torchvision)."""
+    global _IMAGE_LITE_BUNDLE, _IMAGE_LITE_FAILED, _IMAGE_LITE_UNAVAILABLE_REASON
+    if _IMAGE_LITE_BUNDLE is not None:
+        return _IMAGE_LITE_BUNDLE
+    if _IMAGE_LITE_FAILED:
+        return None
+    with _MODEL_LOCK:
+        if _IMAGE_LITE_BUNDLE is not None:
+            return _IMAGE_LITE_BUNDLE
+        if _IMAGE_LITE_FAILED:
+            return None
+        try:
+            ckpt_path = CHECKPOINT_DIR / "image_lite_mnv3.pt"
+            if not ckpt_path.exists():
+                _IMAGE_LITE_FAILED = True
+                _IMAGE_LITE_UNAVAILABLE_REASON = "ImageLiteMobileNetNet checkpoint missing."
+                return None
+            ckpt = torch.load(ckpt_path, map_location="cpu", weights_only=True)
+            model = ImageLiteMobileNetNet(spec_dim=24)
+            model.backbone.load_state_dict(ckpt["backbone_state"])
+            model.head.load_state_dict(ckpt["head_state"])
+            model.eval()
+            spec_mean = ckpt["spec_mean"].detach().cpu().numpy().astype(np.float32)
+            spec_scale = ckpt["spec_scale"].detach().cpu().numpy().astype(np.float32)
+            spec_scale = np.where(np.abs(spec_scale) < 1e-5, 1.0, spec_scale)
+            del ckpt
+            _IMAGE_LITE_BUNDLE = (model, spec_mean, spec_scale)
+            _IMAGE_LITE_UNAVAILABLE_REASON = None
+            return _IMAGE_LITE_BUNDLE
+        except Exception as exc:
+            _IMAGE_LITE_FAILED = True
+            _IMAGE_LITE_UNAVAILABLE_REASON = f"ImageLiteMobileNetNet load failed: {exc}"
+            logger.warning("ImageLiteMobileNetNet unavailable: %s", exc)
+            return None
+
+
+def _prep_mnv3_tensor(pil_img: Image.Image) -> torch.Tensor:
+    rgb = pil_img.convert("RGB").resize((224, 224), Image.Resampling.BILINEAR)
+    arr = (np.asarray(rgb, dtype=np.float32) / 255.0).transpose(2, 0, 1)
+    norm = (arr - _IMAGENET_MEAN) / _IMAGENET_STD
+    return torch.from_numpy(norm).unsqueeze(0).contiguous()
+
+
+def _run_image_lite_on_pil(
+    pil_img: Image.Image,
+    spec_vec: np.ndarray | None = None,
+) -> tuple[float | None, dict[str, dict[str, float]]]:
+    bundle = _get_image_lite_net()
+    if bundle is None:
+        return None, {}
+    model, spec_mean, spec_scale = bundle
+    try:
+        rgb_orig = pil_img.convert("RGB")
+        crop_im, _has_face = extract_focus_crop(rgb_orig, face_cascade=get_haar_face_cascade())
+        if spec_vec is None:
+            spec_vec = extract_image_spectral_features(rgb_orig)
+        spec_scaled = (spec_vec.astype(np.float32) - spec_mean) / spec_scale
+        spec_t = torch.from_numpy(spec_scaled).unsqueeze(0)
+        t_full = _prep_mnv3_tensor(rgb_orig)
+        t_crop = _prep_mnv3_tensor(crop_im)
+        with torch.inference_mode():
+            logit = model(t_full, t_crop, spec_t)
+            p = float(torch.sigmoid(logit).item())
+        p = max(0.001, min(0.999, p))
+        return p, {
+            "ImageLiteMobileNetNet (MobileNetV3 + Spectral)": {
+                "fullProb": round(p, 4),
+                "focusProb": round(p, 4),
+                "peakProb": round(p, 4),
+            }
+        }
+    except Exception as exc:
+        logger.warning("ImageLiteMobileNetNet inference failed: %s", exc)
+        return None, {}
+
+
 def warmup_media_models() -> None:
     """Preload locally cached PyTorch vision and audio weights at startup without forcing uncached cloud downloads."""
     loaded_img = _get_image_deepfake_net()
+    if loaded_img is None:
+        loaded_img = _get_image_lite_net()
     if loaded_img is None and os.environ.get("TRUTHLENS_PRELOAD_MEDIA", "").strip() == "1":
         _get_vit_deepfake()
     if _get_wav2vec2_audio() is None:
@@ -618,25 +709,35 @@ def analyze_image_bytes(image_bytes: bytes, run_ocr: bool = True) -> dict[str, A
     meta_sig = extract_image_metadata_signals(pil_orig, image_bytes)
     is_synthetic_noise = not face_list and _is_iid_white_noise(gray) and ela_disparity < 1.2
     used_trained_img_net = False
+    used_lite_img_net = False
     per_model_scores: dict[str, dict[str, float]] = {}
     spec_vec = extract_image_spectral_features(pil_orig)
     neural_risk = 0.0
-    if is_synthetic_noise:
-        vit_fake_prob = None
-    else:
-        batch_out, batch_models, spec_mat, used_trained_img_net = _predict_image_deepfake_batch(
-            [pil_orig], precomputed_spectral=[spec_vec]
-        )
-        vit_fake_prob = batch_out[0] if batch_out else None
-        per_model_scores = batch_models[0] if batch_models else {}
-        if spec_mat is not None and len(spec_mat) > 0:
-            spec_vec = spec_mat[0]
+    vit_fake_prob: float | None = None
+    if not is_synthetic_noise:
+        if _get_image_deepfake_net() is not None:
+            batch_out, batch_models, spec_mat, used_trained_img_net = _predict_image_deepfake_batch(
+                [pil_orig], precomputed_spectral=[spec_vec]
+            )
+            vit_fake_prob = batch_out[0] if batch_out else None
+            per_model_scores = batch_models[0] if batch_models else {}
+            if spec_mat is not None and len(spec_mat) > 0:
+                spec_vec = spec_mat[0]
+        else:
+            lite_prob, lite_models = _run_image_lite_on_pil(pil_orig, spec_vec=spec_vec)
+            if lite_prob is not None:
+                vit_fake_prob = lite_prob
+                per_model_scores = lite_models
+                used_lite_img_net = True
+            else:
+                vit_fake_prob = _run_vit_on_pil(pil_orig)
+                per_model_scores = {}
 
     fft_slope = round(float(spec_vec[21]), 3) if len(spec_vec) > 21 else None
     rgb_noise_corr = round(float(spec_vec[19]), 3) if len(spec_vec) > 19 else None
 
     if vit_fake_prob is not None:
-        if used_trained_img_net:
+        if used_trained_img_net or used_lite_img_net:
             if vit_fake_prob >= 0.50:
                 neural_risk = min(0.97, 0.58 + (vit_fake_prob - 0.50) * 0.78 + ai_smooth_signal * 0.04)
             else:
@@ -672,19 +773,33 @@ def analyze_image_bytes(image_bytes: bytes, run_ocr: bool = True) -> dict[str, A
 
     factors = []
     if vit_fake_prob is not None:
+        factor_name = (
+            "Multi-Backbone Deepfake Net (Haywood + DimaDF + SMOGY + Ateeqq)"
+            if used_trained_img_net
+            else (
+                "ImageLiteMobileNetNet (MobileNetV3-Large Dual-Crop + Spectral)"
+                if used_lite_img_net
+                else "ViT Deepfake Vision Transformer"
+            )
+        )
+        factor_detail = (
+            f"48-epoch Multi-Crop ensemble scanned both full image and primary face/detail crop ({vit_fake_prob * 100:.1f}% AI/manipulation probability)."
+            if used_trained_img_net
+            else (
+                f"Cloud-optimized MobileNetV3-Large + 24-dim spectral CNN scanned both full image and primary face/detail crop ({vit_fake_prob * 100:.1f}% AI/manipulation probability)."
+                if used_lite_img_net
+                else f"Pretrained ViT deepfake classifier scored {vit_fake_prob * 100:.1f}% synthetic/manipulation probability."
+            )
+        )
         factors.append(
             build_evidence_factor(
                 factor_id="img-vit-deepfake",
-                name="Multi-Backbone Deepfake Net (Haywood + DimaDF + SMOGY + Ateeqq)" if used_trained_img_net else "ViT Deepfake Vision Transformer",
+                name=factor_name,
                 category="neural",
                 score=neural_risk * 100.0 if vit_fake_prob >= 0.50 else vit_fake_prob * 100.0,
-                weight=0.50 if used_trained_img_net else (0.45 if face_list else 0.30),
+                weight=0.50 if (used_trained_img_net or used_lite_img_net) else (0.45 if face_list else 0.30),
                 raw_value=f"p={vit_fake_prob:.3f}",
-                detail=(
-                    f"48-epoch Multi-Crop ensemble scanned both full image and primary face/detail crop ({vit_fake_prob * 100:.1f}% AI/manipulation probability)."
-                    if used_trained_img_net
-                    else f"Pretrained ViT deepfake classifier scored {vit_fake_prob * 100:.1f}% synthetic/manipulation probability."
-                ),
+                detail=factor_detail,
             )
         )
     elif not is_synthetic_noise:
@@ -754,7 +869,13 @@ def analyze_image_bytes(image_bytes: bytes, run_ocr: bool = True) -> dict[str, A
     if vit_fake_prob is not None:
         models_used.insert(
             0,
-            "PyTorch ImageDeepfakeNet v3 (Haywood+DimaDF+SMOGY+Ateeqq)" if used_trained_img_net else "HuggingFace ViT (prithivMLmods/Deep-Fake-Detector-v2-Model)",
+            "PyTorch ImageDeepfakeNet v3 (Haywood+DimaDF+SMOGY+Ateeqq)"
+            if used_trained_img_net
+            else (
+                "PyTorch ImageLiteMobileNetNet (MobileNetV3-Large Dual-Crop + Spectral)"
+                if used_lite_img_net
+                else "HuggingFace ViT (prithivMLmods/Deep-Fake-Detector-v2-Model)"
+            ),
         )
     if ocr_text:
         models_used.append("EasyOCR Indic (hi+mr+en)")
@@ -780,10 +901,18 @@ def analyze_image_bytes(image_bytes: bytes, run_ocr: bool = True) -> dict[str, A
         "neuralStatus": (
             "ensemble_4bb"
             if used_trained_img_net
-            else ("vit_fallback" if vit_fake_prob is not None else ("exif_ai_signature" if meta_sig["aiGeneratorTags"] else "unavailable"))
+            else (
+                "mobilenetv3_dual_crop_spectral"
+                if used_lite_img_net
+                else ("vit_fallback" if vit_fake_prob is not None else ("exif_ai_signature" if meta_sig["aiGeneratorTags"] else "unavailable"))
+            )
         ),
         "neuralUnavailableInconclusive": neural_unavailable_inconclusive,
-        "unavailableReason": _VIT_UNAVAILABLE_REASON if vit_fake_prob is None and not is_synthetic_noise else None,
+        "unavailableReason": (
+            (_VIT_UNAVAILABLE_REASON or _IMAGE_LITE_UNAVAILABLE_REASON or _IMAGE_NET_UNAVAILABLE_REASON)
+            if vit_fake_prob is None and not is_synthetic_noise
+            else None
+        ),
         "evidenceFactors": factors,
         "modelsUsed": models_used,
         "inferenceMs": int(round((time.perf_counter() - t0) * 1000)),
