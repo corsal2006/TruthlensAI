@@ -392,7 +392,12 @@ class LinkForensicsEngine:
             signals.append({"text": host, "reason": "URL shortener hides the true final destination domain."})
 
         hyphen_count = host.count("-")
-        brand_hits = [kw for kw in SPOOF_BRAND_KEYWORDS if kw in host or kw in path_query]
+        host_and_path = f"{host} {path_query}"
+        brand_hits = [
+            kw
+            for kw in SPOOF_BRAND_KEYWORDS
+            if (kw in host or re.search(rf"(?<![a-z0-9]){re.escape(kw)}(?![a-z0-9])", path_query))
+        ]
         if brand_hits:
             prob = max(prob, min(0.95, 0.68 + len(brand_hits) * 0.08))
             signals.append(

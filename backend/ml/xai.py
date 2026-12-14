@@ -170,7 +170,7 @@ def localize_result_xai(payload: dict[str, Any], ui_language: str = "en") -> dic
         neural_unavail = bool((payload.get("modelSummary") or {}).get("neuralUnavailableInconclusive"))
         if modality in ("image", "video"):
             neural_status = str((payload.get("modelSummary") or {}).get("neuralStatus") or "")
-            is_lite_img = modality == "image" and neural_status == "mobilenetv3_dual_crop_spectral"
+            is_lite_img = neural_status == "mobilenetv3_dual_crop_spectral"
             if neural_unavail:
                 payload["explanation"] = (
                     "सीमित 512MB क्लाउड सर्वर पर न्यूरल विज़न डीपफेक मॉडल उपलब्ध नहीं है; केवल EXIF और ELA जांच के आधार पर कोई निश्चित डीपफेक निर्णय नहीं दिया जा सकता।"

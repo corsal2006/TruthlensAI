@@ -80,7 +80,7 @@ EXPLAINABLE_CUES = [
 ]
 
 OFFICIAL_CLARIFICATION_PATTERN = re.compile(
-    r"(pib fact check|पीआईबी फैक्ट चेक|clarified|स्पष्ट किया है|स्पष्ट केले आहे|clear kiya hai|clear kiya|reminds|जागरूक करता है|advised to follow|पालन करावे|पालन करने का अनुरोध|published|प्रसिद्ध केले|प्रकाशित कर दी|official website|official portal|आधिकारिक वेबसाइट|अधिकृत संकेतस्थळावर|आधिकारिक पोर्टल|केवल अधिकृत|केवळ अधिकृत|cybercrime\.gov\.in|helpline 1930|१९३०|rbi\.org\.in|cbse\.gov\.in|ugc\.ac\.in|mahahsscboard\.in|never request|never asks|कभी.*नहीं मांगता|विचारत नाही|nahi manga jata|share nahi karna|mat dalo|mat karo|ऐसी फर्जी वेबसाइटों से सावधान|अफवाहों|fake hai|नियमित वेळापत्रक|नियमित आवकेनुसार|साहित्य संमेलनाचे|वृक्षारोपण|अभिजात|संतुलित आहार|स्वस्थ जीवनशैली|प्रवासी सेवा|मेगाब्लॉक)",
+    r"(pib fact check|official\s+(?:pib\s+)?clarification|claiming[^.!?]{0,90}\bis\s+(?:fake|false|hoax|baseless)\b|fact[- ]?check(?:ers?)?\s+(?:clarified|debunked|confirmed)|पीआईबी फैक्ट चेक|clarified|स्पष्ट किया है|स्पष्ट केले आहे|clear kiya hai|clear kiya|reminds|जागरूक करता है|advised to follow|पालन करावे|पालन करने का अनुरोध|published|प्रसिद्ध केले|प्रकाशित कर दी|official website|official portal|आधिकारिक वेबसाइट|अधिकृत संकेतस्थळावर|आधिकारिक पोर्टल|केवल अधिकृत|केवळ अधिकृत|cybercrime\.gov\.in|helpline 1930|१९३०|rbi\.org\.in|cbse\.gov\.in|ugc\.ac\.in|mahahsscboard\.in|never request|never asks|कभी.*नहीं मांगता|विचारत नाही|nahi manga jata|share nahi karna|mat dalo|mat karo|ऐसी फर्जी वेबसाइटों से सावधान|अफवाहों|fake hai|नियमित वेळापत्रक|नियमित आवकेनुसार|साहित्य संमेलनाचे|वृक्षारोपण|अभिजात|संतुलित आहार|स्वस्थ जीवनशैली|प्रवासी सेवा|मेगाब्लॉक)",
     re.I,
 )
 

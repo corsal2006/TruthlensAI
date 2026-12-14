@@ -165,7 +165,10 @@ def train_pytorch_classifier(
     train_loader = DataLoader(train_ds, batch_size=batch_size, shuffle=True, drop_last=False)
 
     X_val_t = torch.tensor(X_val, dtype=torch.float32)
+    y_val_t = torch.tensor(y_val, dtype=torch.float32)
+    val_crit = nn.BCEWithLogitsLoss()
     best_f1 = -1.0
+    best_val_loss = float("inf")
     best_state: dict[str, torch.Tensor] | None = None
     best_probs = np.zeros(len(y_val))
     history: list[dict[str, float]] = []
@@ -188,6 +191,7 @@ def train_pytorch_classifier(
         model.eval()
         with torch.no_grad():
             val_logits = model(X_val_t)
+            val_loss = float(val_crit(val_logits, y_val_t).item())
             val_probs = torch.sigmoid(val_logits).numpy()
         val_preds = (val_probs >= 0.5).astype(int)
         val_acc = float(accuracy_score(y_val, val_preds))
@@ -202,8 +206,9 @@ def train_pytorch_classifier(
             }
         )
 
-        if val_f1 >= best_f1:
-            best_f1 = val_f1
+        if val_f1 > best_f1 + 1e-4 or (abs(val_f1 - best_f1) <= 1e-4 and val_loss < best_val_loss):
+            best_f1 = max(best_f1, val_f1)
+            best_val_loss = val_loss
             best_state = {k: v.clone() for k, v in model.state_dict().items()}
             best_probs = val_probs
 
@@ -254,9 +259,9 @@ def train_text_pipeline() -> dict[str, Any]:
     X_tr_dense = scaler.fit_transform(np.hstack([X_tr_svd, X_tr_sig]))
     X_va_dense = scaler.transform(np.hstack([X_va_svd, X_va_sig]))
 
-    print("Training PyTorch ResidualMLP (42 epochs)...")
+    print("Training PyTorch ResidualMLP (64 epochs)...")
     torch_model, epoch_history, val_nn_probs = train_pytorch_classifier(
-        X_tr_dense, y_tr, X_va_dense, y_va, epochs=42, batch_size=128, lr=2e-3
+        X_tr_dense, y_tr, X_va_dense, y_va, epochs=64, batch_size=128, lr=2e-3
     )
 
     # Sparse LogisticRegression gives direct token-level XAI linear attributions
@@ -353,33 +358,75 @@ def train_link_pipeline() -> dict[str, Any]:
                 elif lbl == "0":
                     phish_urls.append(u)
 
+    import gzip
+
     random.Random(42).shuffle(legit_urls)
     random.Random(42).shuffle(phish_urls)
-    cap = min(14000, len(legit_urls), len(phish_urls))
-    for u in legit_urls[:cap]:
-        urls.append(u)
+    aug_rng = random.Random(2026)
+    benign_paths = (
+        "",
+        "/news",
+        "/news/india-report-2026",
+        "/articles/economy-update",
+        "/about",
+        "/docs/guide/v2",
+        "/blog/science-review",
+        "/reports/annual-2025",
+        "/wiki/Technology",
+        "/world/asia-pacific",
+    )
+    cap = min(16000, len(legit_urls), len(phish_urls))
+    for i, u in enumerate(legit_urls[:cap]):
+        cand = u.rstrip("/")
+        # De-bias PhiUSIIL homepage-only legit URLs by giving ~45% realistic editorial/doc paths
+        if i % 9 == 0:
+            host_only = cand.split("://", 1)[-1]
+            cand = f"https://{host_only.removeprefix('www.')}{aug_rng.choice(benign_paths[1:])}"
+        elif i % 3 == 0:
+            cand = f"{cand}{aug_rng.choice(benign_paths[1:])}"
+        urls.append(cand)
         labels.append(0)
     for u in phish_urls[:cap]:
         urls.append(u)
         labels.append(1)
 
-    for _ in range(12):
+    for _ in range(16):
         for u, lbl in URL_CORPUS:
             urls.append(u)
             labels.append(lbl)
+
+    real_editorial_urls = [
+        "https://www.bbc.com/news",
+        "https://www.bbc.com/news/world-asia-india",
+        "https://github.com/corsal2006/TruthlensAI",
+        "https://github.com/pytorch/pytorch",
+        "https://timesofindia.indiatimes.com",
+        "https://timesofindia.indiatimes.com/india",
+        "https://www.ndtv.com/india-news/latest-update",
+        "https://www.thehindu.com/news/national/",
+        "https://indianexpress.com/section/india/",
+        "https://www.reuters.com/world/india/",
+        "https://docs.python.org/3/library/index.html",
+        "https://apnews.com/hub/india",
+    ]
+    for _ in range(12):
+        for u in real_editorial_urls:
+            urls.append(u)
+            labels.append(0)
 
     y_all = np.asarray(labels, dtype=np.int64)
     X_tr_u, X_va_u, y_tr, y_va = train_test_split(
         urls, y_all, test_size=0.2, stratify=y_all, random_state=42
     )
 
-    url_vec = TfidfVectorizer(analyzer="char_wb", ngram_range=(2, 5), max_features=12000, sublinear_tf=True)
+    url_vec = TfidfVectorizer(analyzer="char_wb", ngram_range=(2, 5), max_features=12000, sublinear_tf=True, dtype=np.float32)
     X_tr_tf = url_vec.fit_transform(X_tr_u)
     X_va_tf = url_vec.transform(X_va_u)
 
     url_svd = TruncatedSVD(n_components=96, random_state=42)
-    X_tr_svd = url_svd.fit_transform(X_tr_tf)
-    X_va_svd = url_svd.transform(X_va_tf)
+    X_tr_svd = url_svd.fit_transform(X_tr_tf).astype(np.float32)
+    X_va_svd = url_svd.transform(X_va_tf).astype(np.float32)
+    url_svd.components_ = url_svd.components_.astype(np.float32)
 
     X_tr_lex = np.asarray([extract_url_lexical_features(u) for u in X_tr_u], dtype=np.float32)
     X_va_lex = np.asarray([extract_url_lexical_features(u) for u in X_va_u], dtype=np.float32)
@@ -388,13 +435,14 @@ def train_link_pipeline() -> dict[str, Any]:
     X_tr_dense = url_scaler.fit_transform(np.hstack([X_tr_svd, X_tr_lex]))
     X_va_dense = url_scaler.transform(np.hstack([X_va_svd, X_va_lex]))
 
-    print(f"Training PyTorch PhishingURLNet on {len(X_tr_u)} URLs (36 epochs)...")
+    print(f"Training PyTorch PhishingURLNet on {len(X_tr_u)} URLs (72 epochs)...")
     link_nn, link_history, val_nn_probs = train_pytorch_classifier(
-        X_tr_dense, y_tr, X_va_dense, y_va, epochs=36, batch_size=256, lr=2.5e-3
+        X_tr_dense, y_tr, X_va_dense, y_va, epochs=72, batch_size=256, lr=2.2e-3
     )
 
-    link_lr = LogisticRegression(C=3.0, max_iter=800, class_weight="balanced", random_state=42)
+    link_lr = LogisticRegression(C=3.0, max_iter=1000, class_weight="balanced", random_state=42)
     link_lr.fit(X_tr_tf, y_tr)
+    link_lr.coef_ = link_lr.coef_.astype(np.float32)
     val_lr_probs = link_lr.predict_proba(X_va_tf)[:, 1]
 
     val_fused = 0.65 * val_nn_probs + 0.35 * val_lr_probs
@@ -408,16 +456,16 @@ def train_link_pipeline() -> dict[str, Any]:
         {"state_dict": link_nn.state_dict(), "in_dim": X_tr_dense.shape[1]},
         CKPT_DIR / "link_net.pt",
     )
+    art_payload = {
+        "url_vec": url_vec,
+        "url_svd": url_svd,
+        "url_scaler": url_scaler,
+        "link_lr": link_lr,
+    }
     with open(CKPT_DIR / "link_artifacts.pkl", "wb") as f:
-        pickle.dump(
-            {
-                "url_vec": url_vec,
-                "url_svd": url_svd,
-                "url_scaler": url_scaler,
-                "link_lr": link_lr,
-            },
-            f,
-        )
+        pickle.dump(art_payload, f, protocol=pickle.HIGHEST_PROTOCOL)
+    with gzip.open(CKPT_DIR / "link_artifacts.pkl.gz", "wb", compresslevel=6) as f:
+        pickle.dump(art_payload, f, protocol=pickle.HIGHEST_PROTOCOL)
 
     return {
         "dataset": "UCI PhiUSIIL + Indian Phishing Corpus",

@@ -395,15 +395,32 @@ def _get_image_deepfake_net() -> tuple[Any, Any, Any, Any, Any, int] | None:
             return None
 
 
+def _blend_log_odds(p1: float, p2: float, w1: float = 0.45) -> float:
+    p1_c = max(1e-4, min(1.0 - 1e-4, float(p1)))
+    p2_c = max(1e-4, min(1.0 - 1e-4, float(p2)))
+    lo = w1 * float(np.log(p1_c / (1.0 - p1_c))) + (1.0 - w1) * float(np.log(p2_c / (1.0 - p2_c)))
+    return float(1.0 / (1.0 + np.exp(-lo)))
+
+
 def _predict_image_deepfake_batch(
     pil_imgs: list[Image.Image],
     precomputed_spectral: list[np.ndarray] | None = None,
 ) -> tuple[list[float | None], list[dict[str, dict[str, float]]], np.ndarray | None, bool]:
-    """Run trained ImageDeepfakeNet v3 across Full + Face/Center crops cleanly."""
+    """Run trained ImageDeepfakeNet v3 + ImageLiteMobileNetNet log-odds fusion across Full + Face/Center crops."""
     if not pil_imgs:
         return [], [], None, False
     bundle = _get_image_deepfake_net()
     if bundle is None:
+        if _get_image_lite_net() is not None:
+            lite_probs: list[float | None] = []
+            lite_models: list[dict[str, dict[str, float]]] = []
+            for idx, im in enumerate(pil_imgs):
+                sv = precomputed_spectral[idx] if precomputed_spectral and idx < len(precomputed_spectral) else None
+                lp, lm = _run_image_lite_on_pil(im, spec_vec=sv)
+                lite_probs.append(lp)
+                lite_models.append(lm)
+            if any(p is not None for p in lite_probs):
+                return lite_probs, lite_models, None, True
         probs = _run_vit_batch_on_pils(pil_imgs)
         return probs, [{} for _ in pil_imgs], None, False
 
@@ -433,20 +450,16 @@ def _predict_image_deepfake_batch(
         p_lr = lr_mod.predict_proba(X_s)[:, 1]
         raw_probs = 0.55 * p_nn + 0.45 * p_lr
         calibrated_probs: list[float | None] = []
+        has_lite = _get_image_lite_net() is not None
         for idx, base_p in enumerate(raw_probs.tolist()):
-            pms = ext["perModelScores"][idx]
-            hw = pms.get("haywood", {})
-            sm = pms.get("smogy", {})
-            at = pms.get("ateeqq", {})
-            dd = pms.get("dima_df", {})
-            hw_c = float(hw.get("focusProb", 0.0))
-            hw_f = float(hw.get("fullProb", 0.0))
-            sm_p = float(sm.get("peakProb", 0.0))
-            at_p = float(at.get("peakProb", 0.0))
-            dd_f = float(dd.get("fullProb", 0.0))
-            genai_sig = hw_c if (hw_c >= 0.70 and (hw_f >= 0.65 or sm_p >= 0.70 or at_p >= 0.70)) else 0.0
-            df_sig = dd_f if dd_f >= 0.70 else 0.0
-            calibrated_probs.append(max(float(base_p), genai_sig * 0.96, df_sig * 0.96))
+            final_p = float(base_p)
+            if has_lite:
+                sv = ext["spectral"][idx] if ext.get("spectral") is not None else None
+                lp, lm = _run_image_lite_on_pil(rgb_list[idx], spec_vec=sv)
+                if lp is not None:
+                    final_p = _blend_log_odds(final_p, lp, w1=0.45)
+                    ext["perModelScores"][idx].update(lm)
+            calibrated_probs.append(final_p)
         return calibrated_probs, ext["perModelScores"], ext["spectral"], True
     except Exception:
         probs = _run_vit_batch_on_pils(pil_imgs)
@@ -533,12 +546,11 @@ def _run_image_lite_on_pil(
 def warmup_media_models() -> None:
     """Preload locally cached PyTorch vision and audio weights at startup without forcing uncached cloud downloads."""
     loaded_img = _get_image_deepfake_net()
-    if loaded_img is None:
-        loaded_img = _get_image_lite_net()
-    if loaded_img is None and os.environ.get("TRUTHLENS_PRELOAD_MEDIA", "").strip() == "1":
+    lite_img = _get_image_lite_net()
+    if loaded_img is None and lite_img is None and os.environ.get("TRUTHLENS_PRELOAD_MEDIA", "").strip() == "1":
         _get_vit_deepfake()
-    if _get_wav2vec2_audio() is None:
-        _get_audio_lfcc_net()
+    _get_wav2vec2_audio()
+    _get_audio_lfcc_net()
 
 
 def _encode_png_data_url(bgr_or_rgb: np.ndarray, is_bgr: bool = True) -> str:
@@ -867,16 +879,20 @@ def analyze_image_bytes(image_bytes: bytes, run_ocr: bool = True) -> dict[str, A
 
     models_used = ["OpenCV ELA + SRM & 2D-FFT Physics", "Haar Face Landmark Mesh"]
     if vit_fake_prob is not None:
-        models_used.insert(
-            0,
-            "PyTorch ImageDeepfakeNet v3 (Haywood+DimaDF+SMOGY+Ateeqq)"
-            if used_trained_img_net
-            else (
-                "PyTorch ImageLiteMobileNetNet (MobileNetV3-Large Dual-Crop + Spectral)"
-                if used_lite_img_net
-                else "HuggingFace ViT (prithivMLmods/Deep-Fake-Detector-v2-Model)"
-            ),
-        )
+        has_mnv3_in_blend = "ImageLiteMobileNetNet (MobileNetV3 + Spectral)" in per_model_scores
+        if used_trained_img_net and has_mnv3_in_blend:
+            models_used.insert(0, "PyTorch ImageDeepfakeNet v3 + ImageLiteMobileNetNet")
+        else:
+            models_used.insert(
+                0,
+                "PyTorch ImageDeepfakeNet v3 (Haywood+DimaDF+SMOGY+Ateeqq)"
+                if used_trained_img_net
+                else (
+                    "PyTorch ImageLiteMobileNetNet (MobileNetV3-Large Dual-Crop + Spectral)"
+                    if used_lite_img_net
+                    else "HuggingFace ViT (prithivMLmods/Deep-Fake-Detector-v2-Model)"
+                ),
+            )
     if ocr_text:
         models_used.append("EasyOCR Indic (hi+mr+en)")
 
@@ -1038,6 +1054,7 @@ def analyze_audio_bytes(
     lfcc_val_acc: float | None = None
     is_pure_tone = zcr_std < 0.008
     if not is_pure_tone and len(samples) >= 4000:
+        dsp_vec: np.ndarray | None = None
         bundle = _get_wav2vec2_audio()
         if bundle is not None:
             proc, mod, fake_idx, spoof_mlp, aud_scaler, aud_lr = bundle
@@ -1063,29 +1080,35 @@ def analyze_audio_bytes(
             except Exception:
                 wav2vec_fake_prob = None
 
-        if wav2vec_fake_prob is None:
-            lfcc_bundle = _get_audio_lfcc_net()
-            if lfcc_bundle is not None:
-                l_mlp, l_scaler, l_lr, w_nn, w_lr, l_val_acc = lfcc_bundle
-                try:
+        lfcc_bundle = _get_audio_lfcc_net()
+        if lfcc_bundle is not None:
+            l_mlp, l_scaler, l_lr, w_nn, w_lr, l_val_acc = lfcc_bundle
+            try:
+                if dsp_vec is None:
                     dsp_vec = extract_audio_dsp_features(samples, sr)
-                    feat_s = l_scaler.transform([dsp_vec]).astype(np.float32)
-                    with torch.inference_mode():
-                        p_nn = float(torch.sigmoid(l_mlp(torch.tensor(feat_s, dtype=torch.float32))).item())
-                    p_lr = float(l_lr.predict_proba(feat_s)[0][1])
-                    lfcc_fake_prob = w_nn * p_nn + w_lr * p_lr
-                    lfcc_val_acc = l_val_acc
-                except Exception:
-                    lfcc_fake_prob = None
+                feat_s = l_scaler.transform([dsp_vec]).astype(np.float32)
+                with torch.inference_mode():
+                    p_nn = float(torch.sigmoid(l_mlp(torch.tensor(feat_s, dtype=torch.float32))).item())
+                p_lr = float(l_lr.predict_proba(feat_s)[0][1])
+                lfcc_fake_prob = w_nn * p_nn + w_lr * p_lr
+                lfcc_val_acc = l_val_acc
+            except Exception:
+                lfcc_fake_prob = None
 
     has_any_audio_nn = wav2vec_fake_prob is not None or lfcc_fake_prob is not None
     neural_audio_inconclusive = False
     if wav2vec_fake_prob is not None:
+        blended_aud = (
+            0.60 * wav2vec_fake_prob + 0.40 * lfcc_fake_prob
+            if lfcc_fake_prob is not None and spoof_nn_prob is not None
+            else wav2vec_fake_prob
+        )
+        wav2vec_fake_prob = blended_aud
         if spoof_nn_prob is not None:
-            # Trained AudioSpoofNet + Wav2Vec2-LA already encodes spectral & LFCC signatures
-            spoof_prob = max(wav2vec_fake_prob, dsp_prob * 0.85 if dsp_prob >= 0.72 else 0.0)
+            # Trained AudioSpoofNet + AudioLFCCNet already encodes Wav2Vec2-CNN & spectral signatures
+            spoof_prob = max(blended_aud, dsp_prob * 0.85 if dsp_prob >= 0.72 else 0.0)
         else:
-            spoof_prob = 0.58 * wav2vec_fake_prob + 0.42 * dsp_prob
+            spoof_prob = 0.58 * blended_aud + 0.42 * dsp_prob
     elif lfcc_fake_prob is not None:
         spoof_prob = lfcc_fake_prob
     elif is_pure_tone:
@@ -1179,6 +1202,8 @@ def analyze_audio_bytes(
     if spoof_nn_prob is not None:
         models_used.insert(0, "PyTorch AudioSpoofNet (48 epochs, Human vs ElevenLabs/TTS)")
         models_used.insert(1, "Wav2Vec2-LA + 7-layer CNN (MelodyMachine)")
+        if lfcc_fake_prob is not None:
+            models_used.insert(2, "PyTorch AudioLFCCNet (120 epochs, 88-dim LFCC ResidualMLP + LR)")
     elif wav2vec_fake_prob is not None:
         models_used.insert(0, "HuggingFace Wav2Vec2-LA (MelodyMachine)")
     elif lfcc_fake_prob is not None:
@@ -1325,6 +1350,13 @@ def analyze_video_frames(
     v_ela_vis = np.clip(v_diff * 14.0, 0, 255).astype(np.uint8)
     vid_ela_url = _encode_png_data_url(cv2.applyColorMap(cv2.cvtColor(v_ela_vis, cv2.COLOR_RGB2GRAY), cv2.COLORMAP_INFERNO), is_bgr=True)
 
+    center_luma_seq: list[float] = []
+    border_luma_seq: list[float] = []
+    for frame_r in norm_frames:
+        fh, fw, _ = frame_r.shape
+        center_luma_seq.append(float(np.mean(frame_r[fh // 5 : 4 * fh // 5, fw // 4 : 3 * fw // 4])))
+        border_luma_seq.append(float(np.mean(frame_r[: fh // 6, :])))
+
     for i in range(1, len(norm_frames)):
         f1 = norm_frames[i - 1].astype(np.float32)
         f2 = norm_frames[i].astype(np.float32)
@@ -1337,6 +1369,9 @@ def analyze_video_frames(
     center_flicker = float(np.mean(center_temporal_diffs)) if center_temporal_diffs else 0.0
     border_flicker = float(np.mean(border_temporal_diffs)) if border_temporal_diffs else 0.0
     flicker_disparity = abs(center_flicker - border_flicker)
+    d2_center = float(np.mean(np.abs(np.diff(np.diff(center_luma_seq))))) if len(center_luma_seq) >= 3 else 0.0
+    d2_border = float(np.mean(np.abs(np.diff(np.diff(border_luma_seq))))) if len(border_luma_seq) >= 3 else 0.0
+    luma_oscillation = abs(d2_center - d2_border)
 
     mh, mw = mid_gray.shape
     c_lap = float(cv2.Laplacian(mid_gray[mh // 5 : 4 * mh // 5, mw // 4 : 3 * mw // 4], cv2.CV_64F).var())
@@ -1348,7 +1383,9 @@ def analyze_video_frames(
     mean_vit_prob = float(np.mean(vit_face_probs)) if vit_face_probs else None
 
     temporal_prob = 0.14
-    if flicker_disparity > 12.0 or luma_jitter > 9.0:
+    # Smooth camera panning creates directional center-vs-border pixel delta without alternating flicker;
+    # require genuine 2nd-derivative luma oscillation, severe >28 disparity, or unstable face luma jitter.
+    if luma_oscillation > 10.0 or flicker_disparity > 28.0 or luma_jitter > 9.0:
         temporal_prob += 0.56
     # Flag overly smoothed / blurred swapped center face boxes inside a sharper natural frame
     if sharp_ratio < 0.32:
@@ -1404,12 +1441,22 @@ def analyze_video_frames(
         ocr_text = " | ".join(chunks)[:2000]
 
     flicker_metric = round(max(flicker_disparity, luma_jitter), 2)
+    vid_used_4bb = used_trained_img_net and any(k in ("haywood", "dima_df", "smogy", "ateeqq") for k in vid_per_model_scores)
+    vid_used_lite = used_trained_img_net and not vid_used_4bb and "ImageLiteMobileNetNet (MobileNetV3 + Spectral)" in vid_per_model_scores
     factors = []
     if mean_vit_prob is not None:
         factors.append(
             build_evidence_factor(
                 factor_id="vid-vit-face",
-                name="Keyframe Deepfake Vision Ensemble (ImageDeepfakeNet)" if used_trained_img_net else "ViT Face-Crop Deepfake Transformer",
+                name=(
+                    "Keyframe Deepfake Vision Ensemble (ImageDeepfakeNet)"
+                    if vid_used_4bb
+                    else (
+                        "ImageLiteMobileNetNet (MobileNetV3-Large Dual-Crop + Spectral)"
+                        if vid_used_lite
+                        else "ViT Face-Crop Deepfake Transformer"
+                    )
+                ),
                 category="neural",
                 score=neural_vid * 100.0 if mean_vit_prob >= 0.50 else mean_vit_prob * 100.0,
                 weight=0.45,
@@ -1433,15 +1480,20 @@ def analyze_video_frames(
                 ),
             )
         )
+    temporal_score_val = (
+        min(98.0, (flicker_metric / 14.0) * 85.0)
+        if (luma_oscillation > 10.0 or flicker_disparity > 28.0 or luma_jitter > 9.0)
+        else min(32.0, (luma_oscillation / 12.0) * 32.0 + (flicker_metric / 35.0) * 14.0)
+    )
     factors.append(
         build_evidence_factor(
             factor_id="vid-temporal-flicker",
             name="Temporal Inter-Frame Stability",
             category="temporal",
-            score=min(98.0, (flicker_metric / 14.0) * 85.0),
+            score=round(temporal_score_val, 1),
             weight=0.30 if mean_vit_prob is not None else 0.55,
             raw_value=f"Δ={flicker_metric}",
-            detail=f"Center-vs-border frame luminance flicker = {flicker_metric} across {len(frames_bgr)} sampled keyframes.",
+            detail=f"Center-vs-border frame luminance flicker = {flicker_metric} (2nd-order osc {round(luma_oscillation, 2)}) across {len(frames_bgr)} sampled keyframes.",
         )
     )
     factors.append(
@@ -1489,7 +1541,17 @@ def analyze_video_frames(
     if mean_vit_prob is not None:
         models_used.insert(
             0,
-            "PyTorch ImageDeepfakeNet v3 (4-Backbone Multi-Crop)" if used_trained_img_net else "HuggingFace ViT (prithivMLmods/Deep-Fake-Detector-v2-Model)",
+            "PyTorch ImageDeepfakeNet v3 + ImageLiteMobileNetNet"
+            if (vid_used_4bb and "ImageLiteMobileNetNet (MobileNetV3 + Spectral)" in vid_per_model_scores)
+            else (
+                "PyTorch ImageDeepfakeNet v3 (4-Backbone Multi-Crop)"
+                if vid_used_4bb
+                else (
+                    "PyTorch ImageLiteMobileNetNet (MobileNetV3-Large Dual-Crop + Spectral)"
+                    if vid_used_lite
+                    else "HuggingFace ViT (prithivMLmods/Deep-Fake-Detector-v2-Model)"
+                )
+            ),
         )
     if ocr_text:
         models_used.append("EasyOCR Keyframe Ticker Extractor (hi+mr+en)")
@@ -1515,7 +1577,15 @@ def analyze_video_frames(
         "sharpnessRatio": round(sharp_ratio, 2),
         "deepfakeVitProb": round(mean_vit_prob, 4) if mean_vit_prob is not None else None,
         "neuralModelAvailable": mean_vit_prob is not None,
-        "neuralStatus": "ensemble_4bb" if used_trained_img_net else ("vit_fallback" if mean_vit_prob is not None else "unavailable"),
+        "neuralStatus": (
+            "ensemble_4bb"
+            if vid_used_4bb
+            else (
+                "mobilenetv3_dual_crop_spectral"
+                if vid_used_lite
+                else ("vit_fallback" if mean_vit_prob is not None else "unavailable")
+            )
+        ),
         "neuralUnavailableInconclusive": neural_vid_inconclusive,
         "unavailableReason": _VIT_UNAVAILABLE_REASON if mean_vit_prob is None and not is_synthetic_noise_vid else None,
         "audioNeuralModelAvailable": bool(audio_meta and audio_meta.get("neuralModelAvailable")),
