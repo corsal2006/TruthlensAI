@@ -1,0 +1,31 @@
+# Exclude version control, local secrets, frontend sources, and raw training datasets
+.git
+.github
+.vscode
+.idea
+node_modules
+dist
+dist-ssr
+src
+public
+docs
+tmp
+output
+**/*.log
+
+# NEVER package live API keys or local env overrides into container layers
+.env
+*.env
+.env.*
+backend/.env
+backend/*.env
+!backend/.env.example
+
+# Exclude 987 MB raw training/evaluation datasets from the production image
+backend/data/raw/
+**/__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+
+# Keep backend/checkpoints/ explicitly included in local Docker build context!

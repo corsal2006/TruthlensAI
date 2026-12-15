@@ -1,0 +1,29 @@
+# Explicit Cloud Build / gcloud ignore so full local checkpoints in backend/checkpoints/
+# are uploaded safely while excluding raw datasets, secrets, frontend assets, and Git history.
+.git
+.gitignore
+.github
+.vscode
+.idea
+node_modules
+dist
+dist-ssr
+src
+public
+docs
+tmp
+output
+**/*.log
+
+# NEVER upload local .env secrets
+.env
+*.env
+.env.*
+backend/.env
+backend/*.env
+!backend/.env.example
+
+# Exclude 987 MB raw training/evaluation datasets
+backend/data/raw/
+**/__pycache__/
+*.py[cod]
