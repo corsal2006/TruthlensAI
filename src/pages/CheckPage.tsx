@@ -320,8 +320,12 @@ function ChatComposer({
       setText('');
       setUrl('');
       selectMediaFile(null);
-    } catch {
-      setError('Verification failed. Please check the FastAPI server and try again.');
+    } catch (err) {
+      const msg =
+        err instanceof Error && err.message
+          ? err.message
+          : 'Verification failed. Please check the FastAPI server and try again.';
+      setError(msg);
     } finally {
       setLoading(false);
       setStage('');

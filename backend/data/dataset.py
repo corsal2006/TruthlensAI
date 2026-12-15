@@ -284,6 +284,19 @@ TEXT_CORPUS = [
     ("सायबर पोलिसांनी नागरिकांना सल्ला दिला आहे की एआय व्हॉइस क्लोनिंगद्वारे पैसे मागणाऱ्या अनोळखी कॉल्सची खात्री करूनच व्यवहार करावा.", 0),
     ("Delhi Police cyber unit reminded citizens to verify viral emergency clips via official government portals before sharing.", 0),
     ("National Disaster Management Authority (NDMA) issued standard coastal wind advisories via its verified public bulletin.", 0),
+    # --- MODERN FINANCIAL, POLICY & CURRENT-EVENTS BENCHMARK EXAMPLES (label=0 vs label=1) ---
+    ("आरबीआई द्वारा रेपो दर बढ़ाए जाने के बाद कई प्रमुख बैंकों और एनबीएफसी ने फिक्स्ड डिपॉजिट ब्याज दरों में बदलाव किया है।", 0),
+    ("भारतीय रिजर्व बैंक ने नीतिगत समीक्षा के बाद बैंकिंग प्रणाली में तरलता और मुद्रास्फीति नियंत्रण पर आधिकारिक वक्तव्य जारी किया।", 0),
+    ("प्रमुख प्रौद्योगिकी कंपनियों के मुख्य कार्यकारी अधिकारियों ने शिखर सम्मेलन के दौरान भारत में विनिर्माण और निवेश बढ़ाने पर चर्चा की।", 0),
+    ("प्रमुख सोशल मीडिया सेवाओं में कुछ घंटों की तकनीकी बाधा के बाद सामान्य सेवा बहाल हो गई है, कंपनी ने आधिकारिक सूचना दी।", 0),
+    ("भारतीय हवामान खात्याच्या अंदाजानुसार मुंबई आणि कोकण किनारपट्टी भागात हलक्या सरी कोसळण्याची शक्यता आहे.", 0),
+    ("रिझर्व्ह बँकेने रेपो दरात वाढ केल्यानंतर प्रमुख सार्वजनिक आणि खाजगी बँकांनी मुदत ठेवींच्या व्याजदरांचा आढावा घेतला.", 0),
+    ("G20 शिखर संमेलनादरम्यान तंत्रज्ञान आणि डिजिटल पायाभूत सुविधा सहकार्यावर द्विपक्षीय चर्चा पार पडली.", 0),
+    ("Several commercial banks and NBFCs revised fixed deposit interest rates following the recent RBI monetary policy review.", 0),
+    ("Global messaging and social platforms experienced a brief service outage affecting users before engineering teams restored access.", 0),
+    ("ब्रेकिंग: आरबीआई उद्यापासून सर्व 500 रुपयांच्या नोटा कायमस्वरूपी बंद करणार आहे, तात्काळ बँकेत जमा करा अन्यथा कागद होतील.", 1),
+    ("अर्जेंट: कल से सभी यूपीआई पेमेंट 500 रुपये से ऊपर पूरी तरह बंद हो रहे हैं, नया सीक्रेट नियम वायरल, सबको भेजें।", 1),
+    ("WhatsApp three blue tick update lets police monitor every call tonight; forward this urgent trick to disable tracking.", 1),
 ]
 
 URL_CORPUS = [

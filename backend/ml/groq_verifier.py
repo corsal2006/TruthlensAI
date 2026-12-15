@@ -2,11 +2,11 @@
 Groq Real-Time Fact-Check & Multilingual Whisper ASR Engine.
   1. `transcribe_audio_with_groq`: Whisper-large-v3-turbo Speech-to-Text for Hindi,
      Marathi, Hinglish, and English voice notes & video soundtracks.
-  2. `verify_with_groq_and_live_news`: Two-stage retrieval-grounded reasoning:
-     - Stage A: Extract clean news & fact-check search queries (`openai/gpt-oss-20b` / fallback)
-     - Stage B: Fetch live current-events articles via Google News + PIB/IFCN RSS (`live_news.py`)
+  2. `verify_with_groq_and_live_news`: Fast retrieval-grounded reasoning:
+     - Stage A: Extract clean current-events queries (`qwen/qwen3.8-27b` / fallback `openai/gpt-oss-20b`)
+     - Stage B: Fetch live breaking news + body snippets via Google News + Bing News + IFCN/PIB RSS
      - Stage C: Grounded verification & structured XAI explanation via `openai/gpt-oss-120b`
-       citing ONLY real retrieved article indices (never fabricating URLs).
+       with instant failover to `qwen/qwen3.8-27b` and `openai/gpt-oss-20b` on 429/timeout.
 """
 
 from __future__ import annotations
@@ -57,7 +57,6 @@ def _extract_fallback_queries(claim_text: str) -> list[str]:
     clean = re.sub(r"https?://\S+", " ", claim_text)
     words = re.findall(r"[\w\u0900-\u097F-]+", clean)
     q1 = " ".join(words[:10])
-    # Shorter entity-centric query (capitalized words / long terms)
     entities = [w for w in words if len(w) >= 3 and (w[0].isupper() or bool(re.search(r"[\u0900-\u097F]", w)))]
     q2 = " ".join(entities[:6]) if len(entities) >= 2 else " ".join(words[:5])
     return [q for q in (q1, q2) if q]
@@ -88,19 +87,27 @@ def _call_groq_json(
     model: str,
     system_prompt: str,
     user_prompt: str,
-    timeout: float = 16.0,
-) -> dict[str, Any] | None:
-    payload = {
+    *,
+    timeout: float = 12.0,
+    max_tokens: int = 900,
+    fail_fast_on_429: bool = True,
+) -> tuple[dict[str, Any] | None, int]:
+    payload: dict[str, Any] = {
         "model": model,
         "response_format": {"type": "json_object"},
         "temperature": 0.1,
-        "max_tokens": 1800,
+        "max_tokens": max_tokens,
         "messages": [
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": user_prompt},
         ],
     }
-    for attempt in range(3):
+    if model.startswith("openai/gpt-oss"):
+        payload["reasoning_effort"] = "low"
+
+    last_status = 0
+    attempts = 2 if fail_fast_on_429 else 3
+    for attempt in range(attempts):
         try:
             with httpx.Client(timeout=timeout) as client:
                 resp = client.post(
@@ -108,23 +115,26 @@ def _call_groq_json(
                     headers={"Authorization": f"Bearer {api_key}"},
                     json=payload,
                 )
-                if resp.status_code in (429, 503) and attempt < 2:
-                    time.sleep(1.2 * (attempt + 1))
+                last_status = resp.status_code
+                if resp.status_code == 429 and fail_fast_on_429:
+                    return None, 429
+                if resp.status_code in (429, 503) and attempt < attempts - 1:
+                    time.sleep(0.8 * (attempt + 1))
                     continue
                 if resp.status_code != 200:
-                    return None
+                    return None, resp.status_code
                 msg = resp.json()["choices"][0]["message"]
                 content = str(msg.get("content") or "")
                 parsed = _extract_json_object(content)
                 if parsed is not None:
-                    return parsed
-                return None
+                    return parsed, 200
+                return None, 422
         except Exception:
             if attempt == 0:
-                time.sleep(0.4)
+                time.sleep(0.25)
                 continue
-            return None
-    return None
+            return None, last_status or 500
+    return None, last_status
 
 
 def transcribe_audio_with_groq(audio_bytes: bytes, filename: str = "voice.wav") -> dict[str, Any]:
@@ -181,8 +191,8 @@ def verify_with_groq_and_live_news(
     ui_language: str = "en",
 ) -> dict[str, Any] | None:
     """
-    Execute real-time current-events verification using live Google News + IFCN RSS
-    and grounded Groq reasoning (`openai/gpt-oss-120b` with fallback `qwen/qwen3.8-27b`).
+    Execute real-time current-events verification using live Google+Bing News & IFCN RSS
+    and grounded Groq reasoning with fast automatic failover across live Groq models.
     """
     if os.environ.get("SATYACHECK_OFFLINE_EVAL") == "1":
         return None
@@ -194,34 +204,48 @@ def verify_with_groq_and_live_news(
     api_key = _get_groq_api_key()
     today_str = datetime.now(timezone.utc).strftime("%Y-%m-%d (%a, %d %b %Y UTC)")
 
-    # Stage A: Fast query formulation for Google News + IFCN Fact-Check RSS
+    # Stage A: Ultra-fast query formulation (Qwen 3.8 27B ~270ms, fallback GPT-OSS 20B)
     search_queries = _extract_fallback_queries(clean)
     is_factual_claim = True
     if api_key:
-        q_json = _call_groq_json(
-            api_key,
-            model="openai/gpt-oss-20b",
-            system_prompt=(
-                f"Today's date is {today_str}. Extract two web-news search queries from the text (translating Hindi/Marathi/Hinglish into clear English keeping proper nouns). If labeled 'On-screen news text' and 'Spoken audio' appear, focus queries on the primary public news headline/claim rather than incidental background remarks:\n"
-                "- `primaryQuery`: specific 4-7 word query capturing the event/claim (NEVER invent words like 'login' unless literally in the text).\n"
-                "- `entityQuery`: SHORT 2-4 word query naming ONLY the main person, city, ministry, or scheme (e.g. 'Delhi CM Rekha Gupta' or 'RBI 500 note') WITHOUT rumored outcome words like resigned/closed/banned, so current news about that entity is ALWAYS found.\n"
-                "- `isFactualClaim`: true ONLY if the text makes a checkable public news, government, health, financial, or scam claim; false for casual conversational chatter, song/story lines, or general remarks.\n"
-                'Return JSON strictly: {"primaryQuery": string, "entityQuery": string, "isFactualClaim": boolean}.'
-            ),
-            user_prompt=f"Text ({language}): {clean[:800]}",
-            timeout=10.0,
+        q_sys = (
+            f"Today is {today_str}. Extract two crisp web-news search queries from the text "
+            "(translating Hindi/Marathi/Hinglish into accurate English keeping proper nouns & institutions like RBI/PIB/IMD):\n"
+            "- `primaryQuery`: specific 4-7 word news search query capturing the core event/claim "
+            "(preserve terms like 'PIB Fact Check' or 'RBI' if mentioned; NEVER invent words like 'login').\n"
+            "- `entityQuery`: SHORT 2-4 word query naming ONLY the main person, city, organization, or policy "
+            "(e.g. 'Mumbai Konkan rain IMD' or 'Meta outage Facebook' or 'RBI repo rate').\n"
+            "- `isFactualClaim`: true ONLY if making a checkable public news, government, health, financial, or scam claim; "
+            "false for casual chatter or song/story lines.\n"
+            'Return JSON strictly: {"primaryQuery": string, "entityQuery": string, "isFactualClaim": boolean}.'
         )
-        if q_json:
-            pq = str(q_json.get("primaryQuery") or "").strip()
-            eq = str(q_json.get("entityQuery") or "").strip()
-            if "isFactualClaim" in q_json:
-                is_factual_claim = bool(q_json.get("isFactualClaim"))
-            extracted = [q for q in (pq, eq) if len(q) >= 3]
-            if extracted:
-                search_queries = extracted
+        for q_model in ("qwen/qwen3.8-27b", "openai/gpt-oss-20b"):
+            q_json, _ = _call_groq_json(
+                api_key,
+                q_model,
+                q_sys,
+                f"Text ({language}): {clean[:800]}",
+                timeout=6.0,
+                max_tokens=220,
+            )
+            if q_json:
+                pq = str(q_json.get("primaryQuery") or "").strip()
+                eq = str(q_json.get("entityQuery") or "").strip()
+                if "isFactualClaim" in q_json:
+                    is_factual_claim = bool(q_json.get("isFactualClaim"))
+                extracted = [q for q in (pq, eq) if len(q) >= 3]
+                if extracted:
+                    search_queries = extracted
+                break
 
-    # Stage B: Live News & Fact-Check Retrieval
-    live_news = fetch_live_news_and_debunks(search_queries, language=language, max_items=8)
+    # Stage B: Live News & Fact-Check Retrieval (Google News + Bing News snippets + Marathi/Hindi feeds)
+    native_q = clean if (language in ("Hindi", "Marathi") or re.search(r"[\u0900-\u097F]", clean)) else ""
+    live_news = fetch_live_news_and_debunks(
+        search_queries,
+        language=language,
+        max_items=8,
+        native_query=native_q,
+    )
     articles = live_news.get("articles", [])
 
     if not api_key:
@@ -237,7 +261,6 @@ def verify_with_groq_and_live_news(
             "hi": f"'{live_news.get('queryUsed')}' के लिए {len(articles)} ताज़ा समाचार लेख प्राप्त हुए।",
             "mr": f"'{live_news.get('queryUsed')}' साठी {len(articles)} ताज्या बातम्या मिळाल्या.",
         }
-        # Even without Groq key, still return authentic retrieved live news articles cleanly!
         return {
             "verdictLabel": lbl_map.get(ui_language, "Live News Retrieved (LLM Key Unavailable)"),
             "aiRiskScore": None,
@@ -262,31 +285,31 @@ def verify_with_groq_and_live_news(
         )
     )
 
-    # Stage C: Grounded Verification via openai/gpt-oss-120b (fallback llama-3.3-70b-versatile, openai/gpt-oss-20b)
+    # Compact prompt without 450-char Google wrapper URLs (saves ~1,000 TPM tokens per request)
     formatted_articles = "\n".join(
         f"[{idx}] ({'FACT-CHECKER' if a['isFactChecker'] else 'NEWS'}) {a['source']} | {a['publishedAt']} | {a['title']}"
-        + (f" — {a['snippet']}" if a.get("snippet") else "")
-        + f" | {a['url']}"
+        + (f" — {a['snippet'][:220]}" if a.get("snippet") else "")
         for idx, a in enumerate(articles)
     ) or "NO_LIVE_ARTICLES_RETURNED"
 
     system_prompt = (
-        f"You are TruthLens AI's senior fact-checking and misinformation forensic verifier. Today is {today_str}.\n"
+        f"You are TruthLens AI's senior fact-checking and misinformation forensic verifier. Today's real-world date is {today_str}.\n"
+        f"CRITICAL TEMPORAL ANCHOR: Your pretraining knowledge cutoff is older than {today_str}. ALL live news items dated 2025/2026 below are genuine real-time articles retrieved TODAY — NEVER call 2025/2026 dates 'future dates beyond knowledge cutoff'.\n"
         "You MUST be strictly factual, calibrated, and explainable for everyday users:\n"
-        "1. Rely ONLY on the LIVE NEWS / FACT-CHECK ARTICLES below plus basic established science/logic (e.g. baking soda does not cure cancer in 3 days; banks/RBI never ask for OTP via links).\n"
-        "2. NEVER fabricate URLs, outlet names, or current events not present in the retrieved articles. Put matching integer indices ONLY inside `matchedArticleIndices` — NEVER write `(index 0)`, `Index 0`, or `[0]` inside `rationale` or `evidencePoints`. Cite actual publisher names and dates naturally in prose (e.g., 'per PIB Fact Check in May 2025' or 'The Hindu, Nov 2026').\n"
-        "3. Start `rationale` with a crisp bottom-line reliability statement (e.g., 'Reliable — confirmed by...', 'Not reliable — contradicted by...', or 'Unverified — no reputable outlet reports...') and compare the submitted claim carefully against what the retrieved current-event articles actually say today:\n"
-        "   - Corroborated real current events reported by reputable Indian/global media today (`Verified / Corroborated`, aiRiskScore 4-25). If major outlets confirm an ongoing official policy or event matching the headline (without contradicting dates), score 8-22.\n"
-        "   - Official public-safety advisories, cyber-awareness warnings, or PIB Fact Check clarifications alerting users NOT to fall for a scam/link (`Verified / Official Safety Advisory`, aiRiskScore 6-22) — NEVER penalize a genuine warning merely because it mentions terms like 'OTP', 'KYC', or 'free laptop' while debunking them.\n"
-        "   - Benign everyday/conversational remark, story quote, or ordinary commentary when IS_FACTUAL_CLAIM is false and LOCAL PYTORCH RISK SCORE < 35 and FORENSICS_CONTEXT shows authentic voice/media -> (`No Misinformation Cues Detected`, aiRiskScore 8-22)\n"
-        "   - Contradicted political/civic rumors (e.g. if current articles show an official active/launching projects today and NONE report resignation/ban/closure, OR fact-checkers debunk it -> `Likely False / Misleading`, aiRiskScore 78-96, cite those articles to prove current status!)\n"
-        "   - Scams/phishing/miracle cures/urgency forwards/suspicious non-.gov URLs (`Likely False / Misleading`, aiRiskScore 80-98)\n"
-        "   - Unverified breaking news/health/financial claims with neither corroboration nor entity context (`Unverified / Suspicious`, aiRiskScore 50-72)\n"
-        "4. Notice `forensics_context` if supplied (e.g. ViT deepfake face detection, AudioSpoofNet cloned voice probability, or phishing link indicators): synthetic media lowers trustworthiness even if text sounds real."
+        "1. Rely ONLY on the LIVE NEWS / FACT-CHECK ARTICLES below plus basic established science/logic (e.g. baking soda cannot cure cancer in 3 days; banks/RBI never ask for OTP via links).\n"
+        "2. NEVER fabricate URLs, outlet names, or events absent from the retrieved items. Put matching integer indices ONLY inside `matchedArticleIndices` — NEVER write `(index 0)`, `Index 0`, or `[0]` inside prose. Name publishers & dates naturally (e.g., 'per Livemint on 14 Dec 2026').\n"
+        "3. Start `rationale` with a crisp bottom-line reliability statement and calibrate `aiRiskScore` carefully:\n"
+        "   - Corroborated real current events reported by reputable Indian/global media (`Verified / Corroborated`, aiRiskScore 4-25). If credible media confirm the core event/outage/policy without direct contradiction, treat as reliable even if some outlets omit one sub-detail.\n"
+        "   - Official public-safety advisories, cyber-awareness warnings, or PIB Fact Check alerts warning users NOT to fall for a scam/link (`Verified / Official Safety Advisory`, aiRiskScore 6-22) — NEVER mark a legitimate safety warning risky just because it mentions scammers using OTP/KYC/free gifts.\n"
+        "   - Benign everyday remark or routine weather/civic bulletin when IS_FACTUAL_CLAIM is false or harmless & LOCAL_RISK < 35 and media are authentic -> (`Verified / No Misinformation Cues`, aiRiskScore 8-22).\n"
+        "   - Outdated/contradicted claims or political/financial rumors contradicted by today's retrieved facts (e.g. claiming an old interest rate is still unchanged after live 2026 articles show rate hikes, or claiming Rs 500 notes are banned / UPI capped when refuted) -> (`Likely False / Misleading`, aiRiskScore 76-96).\n"
+        "   - Scams/phishing/miracle cures/urgency forwards (`Likely False / Misleading`, aiRiskScore 82-98).\n"
+        "   - Unverified extraordinary breaking claims with zero reputable corroboration (`Unverified / Suspicious`, aiRiskScore 50-72).\n"
+        "4. Notice `FORENSICS_CONTEXT` if supplied: synthetic voice/video/image detections reduce overall trustworthiness."
         + lang_instruction
         + "\nRespond strictly in valid JSON with exact keys:\n"
         '{"verdictLabel": string, "aiRiskScore": integer 0-100, "confidence": integer 50-99, '
-        '"claimExtracted": string, "rationale": string (2-3 clear user-friendly sentences naming actual publishers/dates cleanly, zero raw index notation), '
+        '"claimExtracted": string, "rationale": string (2-3 crisp user-friendly sentences naming publishers & dates cleanly), '
         '"evidencePoints": [{"point": string, "supports": "risk"|"credibility"|"context"}], '
         '"matchedArticleIndices": [integer], "recommendedAction": string}'
     )
@@ -300,39 +323,53 @@ def verify_with_groq_and_live_news(
 
     used_model = "openai/gpt-oss-120b"
     verdict_json: dict[str, Any] | None = None
-    for candidate_model in ("openai/gpt-oss-120b", "llama-3.3-70b-versatile", "openai/gpt-oss-20b"):
+    # Active verified Groq models with instant failover (no dead llama-3.3-70b-versatile, zero 429 retry stall)
+    for candidate_model in ("openai/gpt-oss-120b", "qwen/qwen3.8-27b", "openai/gpt-oss-20b"):
         used_model = candidate_model
-        verdict_json = _call_groq_json(api_key, candidate_model, system_prompt, user_prompt, timeout=18.0)
+        verdict_json, _ = _call_groq_json(
+            api_key,
+            candidate_model,
+            system_prompt,
+            user_prompt,
+            timeout=10.0,
+            max_tokens=900,
+            fail_fast_on_429=True,
+        )
         if verdict_json is not None:
             break
 
     if verdict_json is None:
+        is_hi = ui_language == "hi"
+        is_mr = ui_language == "mr"
+        high_risk = local_risk_score >= 70
+        lbl = (
+            ("संदिग्ध / भ्रामक" if is_hi else "संशयास्पद / दिशाभूल करणारे" if is_mr else "Likely False / Misleading")
+            if high_risk
+            else ("ताज़ा समाचार प्राप्त" if is_hi else "ताज्या बातम्या प्राप्त" if is_mr else "Live News Retrieved")
+        )
+        rat = (
+            f"स्थानीय न्यूरल मॉडल ने {len(articles)} ताज़ा समाचारों के साथ जांच में जोखिम स्कोर {local_risk_score}% आंका।"
+            if is_hi
+            else (
+                f"स्थानिक न्यूरल मॉडेलने {len(articles)} ताज्या बातम्यांसोबत तपासणीत जोखीम स्कोर {local_risk_score}% नोंदवला."
+                if is_mr
+                else f"Local neural + lexical engines scored {local_risk_score}% risk alongside {len(articles)} live RSS items for '{live_news.get('queryUsed')}'."
+            )
+        )
         return {
-            "verdictLabel": (
-                ("संदिग्ध / भ्रामक" if ui_language == "hi" else "संशयास्पद / दिशाभूल करणारे" if ui_language == "mr" else "Likely False / Misleading")
-                if local_risk_score >= 70
-                else ("ताज़ा समाचार प्राप्त" if ui_language == "hi" else "ताज्या बातम्या प्राप्त" if ui_language == "mr" else "Live News Retrieved")
-            ),
-            "aiRiskScore": local_risk_score if local_risk_score >= 70 else None,
-            "confidence": 82 if local_risk_score >= 70 else None,
+            "verdictLabel": lbl,
+            "aiRiskScore": local_risk_score if high_risk else None,
+            "confidence": 82 if high_risk else None,
             "claimExtracted": clean[:180],
-            "rationale": (
-                f"स्थानीय न्यूरल व भाषाई मॉडल ने {len(articles)} ताज़ा समाचारों के साथ जांच में उच्च जोखिम ({local_risk_score}%) पाया।"
-                if ui_language == "hi"
-                else (
-                    f"स्थानिक न्यूरल आणि भाषिक मॉडेलने {len(articles)} ताज्या बातम्यांसोबत तपासणीत उच्च जोखीम ({local_risk_score}%) आढळली."
-                    if ui_language == "mr"
-                    else f"Local neural + lexical engines flagged high risk ({local_risk_score}%) while cross-checking {len(articles)} live RSS items for '{live_news.get('queryUsed')}'."
-                )
-            ),
+            "rationale": rat,
             "evidencePoints": [],
             "citedArticles": articles[:4],
             "recommendedAction": (
                 "विश्वास करने से पहले नीचे दिए गए सुरक्षा संकेतों और समाचार स्रोतों की जांच करें।"
-                if ui_language == "hi"
+                if is_hi
                 else (
                     "विश्वास ठेवण्यापूर्वी खाली दिलेले सुरक्षा संकेत आणि बातम्यांचे स्रोत तपासा."
-                    if ui_language == "mr"
+                    if is_mr
                     else "Inspect the security signals and retrieved news sources below before trusting this item."
                 )
             ),
@@ -355,7 +392,6 @@ def verify_with_groq_and_live_news(
                 seen_u.add(art["url"])
                 cited_articles.append(art)
 
-    # Always attach up to 4 real articles if articles exist and LLM cited fewer than 2
     for art in articles:
         if len(cited_articles) >= 4:
             break

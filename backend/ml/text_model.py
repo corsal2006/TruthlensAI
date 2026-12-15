@@ -327,7 +327,7 @@ class MultilingualTextEngine:
                 "tokenAttributions": [],
                 "evidenceFactors": [],
                 "modelSummary": {
-                    "primaryEngine": "PyTorch ResidualMLP (42 epochs)",
+                    "primaryEngine": "PyTorch ResidualMLP (100 epochs)",
                     "secondaryModels": [],
                     "fusionFormula": "Empty input default baseline",
                     "inferenceMs": 0,
@@ -348,7 +348,11 @@ class MultilingualTextEngine:
             and art.lr_model is not None
         ):
             x_sparse = art.union.transform([clean])
-            x_svd = art.svd.transform(x_sparse)
+            svd_ct = getattr(art.svd, "_fast_ct", None)
+            if svd_ct is None:
+                svd_ct = np.ascontiguousarray(art.svd.components_.T, dtype=np.float64)
+                art.svd._fast_ct = svd_ct
+            x_svd = np.asarray(x_sparse.dot(svd_ct), dtype=np.float64)
             x_sig = art.sig_extractor.transform([clean])
             x_dense = art.scaler.transform(np.hstack([x_svd, x_sig]))
             with torch.no_grad():
@@ -408,7 +412,7 @@ class MultilingualTextEngine:
             evidence_factors.append(
                 build_evidence_factor(
                     factor_id="text-pytorch-mlp",
-                    name="PyTorch ResidualMLP (42 epochs)",
+                    name="PyTorch ResidualMLP (100 epochs)",
                     category="neural",
                     score=nn_prob * 100.0,
                     weight=0.45,
@@ -505,7 +509,7 @@ class MultilingualTextEngine:
                     (
                         "PyTorch ResidualMLP-Lite (SVD-192, Constraint+IFND) + Sparse Log-Odds"
                         if art.using_lite_checkpoint
-                        else "PyTorch ResidualMLP (42 epochs, Constraint+IFND) + Sparse Log-Odds"
+                        else "PyTorch ResidualMLP (100 epochs, Constraint+IFND) + Sparse Log-Odds"
                     )
                     if art.using_neural_checkpoint
                     else "Calibrated VotingClassifier (CV Mode)"

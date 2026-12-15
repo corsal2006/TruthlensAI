@@ -97,9 +97,9 @@ def main() -> None:
     X_tr_s = scaler.fit_transform(X_tr)
     X_va_s = scaler.transform(X_va)
 
-    print(f"Training PyTorch AudioSpoofNet on {len(X_tr)} samples (48 epochs)...")
+    print(f"Training PyTorch AudioSpoofNet on {len(X_tr)} samples (100 epochs)...")
     model, history, val_nn_probs = train_pytorch_classifier(
-        X_tr_s, y_tr, X_va_s, y_va, epochs=48, batch_size=32, lr=1.5e-3
+        X_tr_s, y_tr, X_va_s, y_va, epochs=100, batch_size=32, lr=1.5e-3
     )
 
     lr_clf = LogisticRegression(C=0.4, max_iter=1000, random_state=42)

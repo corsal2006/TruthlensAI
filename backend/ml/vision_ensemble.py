@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import os
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -31,8 +32,10 @@ VISION_REPOS: tuple[tuple[str, str], ...] = (
 )
 
 _VISION_LOCK = threading.Lock()
+_VISION_EXEC_LOCK = threading.Lock()
 _LOADED_BACKBONES: list[tuple[str, str, Any, Any, list[int]]] | None = None
 _SPECTRAL_CORE_IDX = [0, 1, 2, 3, 4, 5, 6, 7, 14, 15, 21, 22]
+_QINT8_BACKBONES = {"haywood", "smogy", "ateeqq"}
 
 
 def resolve_ai_label_indices(id2label: dict[Any, str], default_idx: int = 0) -> list[int]:
@@ -82,6 +85,16 @@ def load_vision_backbones(local_only: bool = True) -> list[tuple[str, str, Any, 
                 proc = AutoImageProcessor.from_pretrained(repo, local_files_only=local_only, use_fast=use_fast)
                 mod = AutoModelForImageClassification.from_pretrained(repo, local_files_only=local_only).eval()
                 mod.config.output_hidden_states = False
+                if short_name in _QINT8_BACKBONES:
+                    try:
+                        import warnings
+                        with warnings.catch_warnings():
+                            warnings.simplefilter("ignore")
+                            mod = torch.ao.quantization.quantize_dynamic(
+                                mod, {torch.nn.Linear}, dtype=torch.qint8
+                            ).eval()
+                    except Exception:
+                        pass
                 ai_indices = resolve_ai_label_indices(mod.config.id2label, default_idx=0)
                 loaded.append((short_name, repo, proc, mod, ai_indices))
             except Exception:
@@ -174,10 +187,8 @@ def extract_multicrop_features(
     else:
         spec_mat = np.vstack([extract_image_spectral_features(im) for im in full_list]).astype(np.float32)
 
-    logit_blocks: list[np.ndarray] = []
-    per_model_scores: list[dict[str, dict[str, float]]] = [{} for _ in range(n)]
-
-    for short_name, _repo, proc, mod, ai_indices in bb:
+    def _eval_backbone(bb_item: tuple[str, str, Any, Any, list[int]]):
+        short_name, _repo, proc, mod, ai_indices = bb_item
         num_labels = int(getattr(mod.config, "num_labels", 2) or 2)
         real_indices = [idx for idx in range(num_labels) if idx not in ai_indices]
         if not real_indices:
@@ -187,6 +198,7 @@ def extract_multicrop_features(
         probs_crop_all: list[float] = []
         ldiff_full_all: list[float] = []
         ldiff_crop_all: list[float] = []
+        bb_scores: list[dict[str, float]] = []
 
         for start in range(0, n, batch_size):
             end = min(n, start + batch_size)
@@ -212,13 +224,13 @@ def extract_multicrop_features(
                 probs_crop_all.append(pc)
                 ldiff_full_all.append(max(-10.0, min(10.0, ai_lf - re_lf)))
                 ldiff_crop_all.append(max(-10.0, min(10.0, ai_lc - re_lc)))
-
-                idx_g = start + k
-                per_model_scores[idx_g][short_name] = {
-                    "fullProb": round(pf, 4),
-                    "focusProb": round(pc, 4),
-                    "peakProb": round(max(pf, pc), 4),
-                }
+                bb_scores.append(
+                    {
+                        "fullProb": round(pf, 4),
+                        "focusProb": round(pc, 4),
+                        "peakProb": round(max(pf, pc), 4),
+                    }
+                )
 
         pf_arr = np.asarray(probs_full_all, dtype=np.float32)
         pc_arr = np.asarray(probs_crop_all, dtype=np.float32)
@@ -226,7 +238,29 @@ def extract_multicrop_features(
         mean_arr = (pf_arr + pc_arr) * 0.5
         lf_arr = np.asarray(ldiff_full_all, dtype=np.float32) / 5.0
         lc_arr = np.asarray(ldiff_crop_all, dtype=np.float32) / 5.0
-        logit_blocks.append(np.column_stack([pf_arr, pc_arr, max_arr, mean_arr, lf_arr, lc_arr]))
+        return short_name, bb_scores, np.column_stack([pf_arr, pc_arr, max_arr, mean_arr, lf_arr, lc_arr])
+
+    logit_blocks: list[np.ndarray] = []
+    per_model_scores: list[dict[str, dict[str, float]]] = [{} for _ in range(n)]
+
+    # Run small live batches (single image / video keyframes) in parallel threads with 2 OpenMP threads per model (~2.1s vs ~4.5s)
+    if n <= 6 and len(bb) >= 2:
+        with _VISION_EXEC_LOCK:
+            prev_threads = torch.get_num_threads()
+            try:
+                if prev_threads > 2:
+                    torch.set_num_threads(2)
+                with ThreadPoolExecutor(max_workers=min(4, len(bb))) as pool:
+                    results_bb = list(pool.map(_eval_backbone, bb))
+            finally:
+                torch.set_num_threads(prev_threads)
+    else:
+        results_bb = [_eval_backbone(bb_item) for bb_item in bb]
+
+    for short_name, bb_scores, block in results_bb:
+        logit_blocks.append(block)
+        for idx_g, sc_dict in enumerate(bb_scores):
+            per_model_scores[idx_g][short_name] = sc_dict
 
     logits_and_probs = np.hstack(logit_blocks).astype(np.float32) if logit_blocks else np.zeros((n, 0), dtype=np.float32)
     compact_features = build_compact_vision_features(per_model_scores, logits_and_probs, spec_mat, crop_has_face)

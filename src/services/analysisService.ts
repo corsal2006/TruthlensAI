@@ -3,11 +3,7 @@ import { useAppStore } from '../store/useAppStore';
 import type {
   AnalysisInput,
   AnalysisResult,
-  HighlightedPhrase,
   LearnItem,
-  MatchedFactCheck,
-  ModalityScores,
-  RiskLevel,
   SupportedLanguage,
   UILanguage,
 } from '../types/satyacheck';
@@ -187,155 +183,9 @@ export async function fetchBenchmarkMetrics(): Promise<BenchmarkReport | null> {
   }
 }
 
-function detectLanguageFallback(text: string): SupportedLanguage {
-  if (/[\u0900-\u097F]/.test(text)) {
-    const marathiHints = /(आहे|नाही|माहिती|केला|सर्व|पाण्यात|आजारा|महत्त्वाची|तुम्ही|करून|शेअर|च्या|तून|किंवा|बँक)/i;
-    return marathiHints.test(text) ? 'Marathi' : 'Hindi';
-  }
-  const hinglishHints = /\b(aapka|hai|nahi|kyunki|turant|karo|karein|raat|aaj|kya|bhai|lagegi|bhejo)\b/i;
-  if (hinglishHints.test(text)) return 'Hinglish';
-  return 'English';
-}
-
-function scoreToLevel(score: number): RiskLevel {
-  if (score >= 70) return 'High';
-  if (score >= 35) return 'Medium';
-  return 'Low';
-}
-
-async function analyzeLocalFallback(
-  input: AnalysisInput,
-  onStageChange?: (stage: string) => void
-): Promise<AnalysisResult> {
-  const uiLang: UILanguage = input.uiLanguage ?? useAppStore.getState().uiLanguage ?? 'en';
-  const fallbackStage: Record<UILanguage, string> = {
-    en: 'Running offline fallback',
-    hi: 'ऑफ़लाइन फ़ॉलबैक विश्लेषण चल रहा है',
-    mr: 'ऑफलाइन फॉलबॅक विश्लेषण सुरू आहे',
-  };
-  onStageChange?.(fallbackStage[uiLang]);
-  await new Promise((r) => setTimeout(r, 450));
-
-  const effectiveText =
-    (input.text || input.url || '').trim() ||
-    (uiLang === 'hi'
-      ? `ऑफ़लाइन पूर्वावलोकन विश्लेषण (${input.fileName || input.modality})`
-      : uiLang === 'mr'
-        ? `ऑफलाइन पूर्वावलोकन विश्लेषण (${input.fileName || input.modality})`
-        : `Offline preview analysis (${input.fileName || input.modality})`);
-  const language = input.languageHint ?? detectLanguageFallback(effectiveText);
-  const lower = effectiveText.toLowerCase();
-
-  const rules: { rx: RegExp; weight: number; reasons: Record<UILanguage, string> }[] = [
-    {
-      rx: /(मुफ्त|फ्री|मोफत|free\s+5g|recharge)/gi,
-      weight: 28,
-      reasons: {
-        en: 'Giveaway or free-recharge lure.',
-        hi: 'मुफ़्त रिचार्ज या इनाम का लालच।',
-        mr: 'मोफत रिचार्ज किंवा बक्षिसाचे आमिष.',
-      },
-    },
-    {
-      rx: /(आज रात|12 बजे|urgent|turant|तात्काळ|before midnight)/gi,
-      weight: 24,
-      reasons: {
-        en: 'Artificial deadline urgency.',
-        hi: 'तुरंत कार्रवाई या समय-सीमा का दबाव।',
-        mr: 'तातडीची खोटी मुदत व घाई.',
-      },
-    },
-    {
-      rx: /(फॉरवर्ड|forward to|शेअर करा|10 लोगों)/gi,
-      weight: 20,
-      reasons: {
-        en: 'Chain-forward call to action.',
-        hi: 'अधिक लोगों को फॉरवर्ड करने का दबाव।',
-        mr: 'पुढे फॉरवर्ड करण्याची साखळी.',
-      },
-    },
-    {
-      rx: /(otp|kyc|penalty|bit\.ly|\.xyz|\.top|\.click)/gi,
-      weight: 30,
-      reasons: {
-        en: 'Credential or suspicious link lure.',
-        hi: 'OTP/KYC या संदिग्ध लिंक का खतरा।',
-        mr: 'OTP/KYC किंवा संशयास्पद लिंकचा धोका.',
-      },
-    },
-  ];
-
-  let score = 16;
-  const highlightedPhrases: HighlightedPhrase[] = [];
-  for (const r of rules) {
-    const m = effectiveText.match(r.rx);
-    if (m) {
-      score += r.weight;
-      highlightedPhrases.push({ text: m[0], reason: r.reasons[uiLang] });
-    }
-  }
-  if (/imd|pib fact check|factcheck\.pib\.gov\.in/.test(lower) && highlightedPhrases.length === 0) {
-    score = 10;
-  }
-
-  const riskScore = Math.min(96, Math.max(8, score));
-  const riskLevel = scoreToLevel(riskScore);
-  const matchedFactCheck: MatchedFactCheck | null = /5g|रिचार्ज|मोफत/.test(lower)
-    ? {
-      source: 'PIB Fact Check',
-      claim:
-        uiLang === 'hi'
-          ? 'सरकार 3 महीने का मुफ्त 5G मोबाइल रिचार्ज दे रही है'
-          : uiLang === 'mr'
-            ? 'सरकार ३ महिन्यांचे मोफत 5G मोबाइल रिचार्ज देत आहे'
-            : 'Government offering free 3-month 5G mobile recharge',
-      verdict:
-        uiLang === 'hi'
-          ? 'असत्य — ऐसी कोई सरकारी मुफ्त रिचार्ज योजना नहीं है।'
-          : uiLang === 'mr'
-            ? 'खोटे — अशी कोणतीही सरकारी मोफत रिचार्ज योजना नाही.'
-            : 'False — No such free recharge scheme exists.',
-      url: 'https://factcheck.pib.gov.in/',
-    }
-    : null;
-
-  const modalityScores: ModalityScores = {
-    text: riskScore,
-    image: input.modality === 'image' ? riskScore : null,
-    audio: input.modality === 'audio' ? riskScore : null,
-    video: input.modality === 'video' ? riskScore : null,
-  };
-
-  const explanations: Record<UILanguage, string> = {
-    en: 'Evaluated via local fallback heuristics (FastAPI ML server offline).',
-    hi: 'स्थानीय फ़ॉलबैक नियमों द्वारा विश्लेषण किया गया (FastAPI ML सर्वर ऑफ़लाइन है)।',
-    mr: 'स्थानिक फॉलबॅक नियमांद्वारे तपासणी केली गेली (FastAPI ML सर्व्हर ऑफलाइन आहे).',
-  };
-
-  return {
-    id: `chk_${Date.now()}`,
-    createdAt: new Date().toISOString(),
-    suite: input.suite ?? (input.modality === 'audio' ? 'fake_audio' : 'verify_news'),
-    modality: input.modality,
-    inputPreview: effectiveText.slice(0, 120),
-    originalText: effectiveText,
-    riskScore,
-    reliabilityScore: 100 - riskScore,
-    riskLevel,
-    confidence: 84,
-    language,
-    highlightedPhrases,
-    matchedFactCheck,
-    modalityScores,
-    explanation: explanations[uiLang],
-    fileName: input.fileName,
-    engineSource: 'local-fallback',
-  };
-}
-
 /**
  * Primary analysis client: calls real FastAPI ML backend (http://127.0.0.1:8000)
- * for text, link, image, audio, and video, with seamless fallback if server is stopped.
+ * for text, link, image, audio, and video without fabricated offline scores.
  */
 export async function analyzeSubmission(
   input: AnalysisInput,
@@ -370,7 +220,12 @@ export async function analyzeSubmission(
   onStageChange?.(stages[0]);
 
   if (!API_BASE_URL) {
-    return analyzeLocalFallback(input, onStageChange);
+    const noUrlMsg: Record<UILanguage, string> = {
+      en: 'FastAPI ML backend URL is not configured. Connect the backend server to run real verification (dummy offline scoring is disabled).',
+      hi: 'FastAPI ML सर्वर URL कॉन्फ़िगर नहीं है। वास्तविक सत्यापन के लिए बैकएंड सर्वर कनेक्ट करें।',
+      mr: 'FastAPI ML सर्व्हर URL कॉन्फिगर केलेला नाही. अचूक तपासणीसाठी बॅकएंड सर्व्हर कनेक्ट करा.',
+    };
+    throw new Error(noUrlMsg[uiLang]);
   }
 
   try {
@@ -410,7 +265,16 @@ export async function analyzeSubmission(
     }
 
     onStageChange?.(stages[1]);
-    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    if (!response.ok) {
+      let detail = `HTTP ${response.status}`;
+      try {
+        const errBody = (await response.json()) as { detail?: string };
+        if (errBody?.detail) detail = String(errBody.detail);
+      } catch {
+        // Ignore non-JSON error bodies
+      }
+      throw new Error(detail);
+    }
     const data = (await response.json()) as AnalysisResult;
     onStageChange?.(stages[2]);
     return {
@@ -418,7 +282,15 @@ export async function analyzeSubmission(
       suite: data.suite ?? input.suite ?? 'verify_news',
       engineSource: 'fastapi-ml',
     };
-  } catch {
-    return analyzeLocalFallback(input, onStageChange);
+  } catch (err) {
+    const offlineMsg: Record<UILanguage, string> = {
+      en: `FastAPI ML backend is offline or unreachable (${API_BASE_URL}). Please ensure the backend server is running and retry — dummy offline scores are disabled.`,
+      hi: `FastAPI ML बैकएंड सर्वर ऑफ़लाइन या अनुपलब्ध है (${API_BASE_URL})। कृपया बैकएंड सर्वर चालू करें और पुनः प्रयास करें।`,
+      mr: `FastAPI ML बॅकएंड सर्व्हर ऑफलाइन किंवा अनुपलब्ध आहे (${API_BASE_URL}). कृपया बॅकएंड सर्व्हर सुरू करून पुन्हा प्रयत्न करा.`,
+    };
+    if (err instanceof TypeError || (err instanceof Error && /fetch|network|abort|timeout|failed to fetch/i.test(err.message))) {
+      throw new Error(offlineMsg[uiLang]);
+    }
+    throw err instanceof Error ? err : new Error(offlineMsg[uiLang]);
   }
 }

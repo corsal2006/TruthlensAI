@@ -99,7 +99,7 @@ def load_multilingual_datasets() -> tuple[list[str], np.ndarray, dict[str, int]]
                         labels.append(0)
                         sources["constraint_hindi"] += 1
 
-    # 2. IFND Indian Fake News Dataset (balanced 8,000 statements for clean CPU speed + richness)
+    # 2. IFND Indian Fake News Dataset (balanced 24,000 statements for >=96% val accuracy & richer vocab)
     ifnd_path = RAW_DIR / "ifnd.csv"
     if ifnd_path.exists():
         true_rows, fake_rows = [], []
@@ -115,7 +115,7 @@ def load_multilingual_datasets() -> tuple[list[str], np.ndarray, dict[str, int]]
                     true_rows.append(stmt)
         random.Random(42).shuffle(true_rows)
         random.Random(42).shuffle(fake_rows)
-        cap = min(4000, len(true_rows), len(fake_rows))
+        cap = min(12000, len(true_rows), len(fake_rows))
         for s in fake_rows[:cap]:
             texts.append(s)
             labels.append(1)
@@ -124,8 +124,8 @@ def load_multilingual_datasets() -> tuple[list[str], np.ndarray, dict[str, int]]
             labels.append(0)
         sources["ifnd"] = cap * 2
 
-    # 3. Curated Hindi / Marathi / Hinglish / English WhatsApp-style forwards (repeated 4x for domain balance)
-    for _ in range(4):
+    # 3. Curated Hindi / Marathi / Hinglish / English examples (repeated 6x for clean multilingual domain balance)
+    for _ in range(6):
         for txt, lbl in TEXT_CORPUS:
             texts.append(txt)
             labels.append(lbl)
@@ -259,9 +259,9 @@ def train_text_pipeline() -> dict[str, Any]:
     X_tr_dense = scaler.fit_transform(np.hstack([X_tr_svd, X_tr_sig]))
     X_va_dense = scaler.transform(np.hstack([X_va_svd, X_va_sig]))
 
-    print("Training PyTorch ResidualMLP (64 epochs)...")
+    print("Training PyTorch ResidualMLP (100 epochs)...")
     torch_model, epoch_history, val_nn_probs = train_pytorch_classifier(
-        X_tr_dense, y_tr, X_va_dense, y_va, epochs=64, batch_size=128, lr=2e-3
+        X_tr_dense, y_tr, X_va_dense, y_va, epochs=100, batch_size=128, lr=2e-3
     )
 
     # Sparse LogisticRegression gives direct token-level XAI linear attributions

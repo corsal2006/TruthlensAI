@@ -272,10 +272,14 @@ def _get_audio_lfcc_net() -> tuple[Any, Any, Any, float, float, float] | None:
                 mlp,
                 art["dsp_scaler"],
                 art["dsp_lr"],
-                float(art.get("nn_weight", 0.55)),
-                float(art.get("lr_weight", 0.45)),
+                float(art.get("nn_weight", 0.60)),
+                float(art.get("lr_weight", 0.40)),
                 float(art.get("val_accuracy", 98.7)),
             )
+            try:
+                art["dsp_scaler"]._z_clip = float(art.get("z_clip", 4.5))
+            except Exception:
+                pass
             _AUDIO_LFCC_UNAVAILABLE_REASON = None
             return _AUDIO_LFCC_BUNDLE
         except Exception as exc:
@@ -359,7 +363,7 @@ def _get_image_deepfake_net() -> tuple[Any, Any, Any, Any, Any, int] | None:
 
             with open(art_path, "rb") as f:
                 art = pickle.load(f)
-            ver = int(art.get("version", 1))
+            ver = int(art.get("version", art.get("feature_version", 1)))
             if ver < 2:
                 _IMAGE_NET_FAILED = True
                 _IMAGE_NET_UNAVAILABLE_REASON = f"Unsupported ImageDeepfakeNet checkpoint version ({ver})."
@@ -378,12 +382,23 @@ def _get_image_deepfake_net() -> tuple[Any, Any, Any, Any, Any, int] | None:
             mlp.load_state_dict(ckpt["state_dict"])
             mlp.eval()
 
+            lr_mod = art.get("lr_model") or art.get("lr")
+            try:
+                lr_mod._v4_hgb = art.get("hgb")
+                mlp._v4_weights = (
+                    float(art.get("nn_weight", 0.45)),
+                    float(art.get("hgb_weight", 0.35)),
+                    float(art.get("lr_weight", 0.20)),
+                )
+            except Exception:
+                pass
+
             _IMAGE_NET_BUNDLE = (
                 backbones,
                 art.get("svds", {}),
                 mlp,
                 art["scaler"],
-                art["lr_model"],
+                lr_mod,
                 ver,
             )
             _IMAGE_NET_UNAVAILABLE_REASON = None
@@ -448,7 +463,13 @@ def _predict_image_deepfake_batch(
         with torch.inference_mode():
             p_nn = torch.sigmoid(mlp(torch.tensor(X_s, dtype=torch.float32))).numpy().ravel()
         p_lr = lr_mod.predict_proba(X_s)[:, 1]
-        raw_probs = 0.55 * p_nn + 0.45 * p_lr
+        hgb_mod = getattr(lr_mod, "_v4_hgb", None)
+        if hgb_mod is not None:
+            w_nn, w_hgb, w_lr = getattr(mlp, "_v4_weights", (0.45, 0.35, 0.20))
+            p_hgb = hgb_mod.predict_proba(X_s)[:, 1]
+            raw_probs = w_nn * p_nn + w_hgb * p_hgb + w_lr * p_lr
+        else:
+            raw_probs = 0.55 * p_nn + 0.45 * p_lr
         calibrated_probs: list[float | None] = []
         has_lite = _get_image_lite_net() is not None
         for idx, base_p in enumerate(raw_probs.tolist()):
@@ -457,7 +478,6 @@ def _predict_image_deepfake_batch(
                 sv = ext["spectral"][idx] if ext.get("spectral") is not None else None
                 lp, lm = _run_image_lite_on_pil(rgb_list[idx], spec_vec=sv)
                 if lp is not None:
-                    final_p = _blend_log_odds(final_p, lp, w1=0.45)
                     ext["perModelScores"][idx].update(lm)
             calibrated_probs.append(final_p)
         return calibrated_probs, ext["perModelScores"], ext["spectral"], True
@@ -881,11 +901,11 @@ def analyze_image_bytes(image_bytes: bytes, run_ocr: bool = True) -> dict[str, A
     if vit_fake_prob is not None:
         has_mnv3_in_blend = "ImageLiteMobileNetNet (MobileNetV3 + Spectral)" in per_model_scores
         if used_trained_img_net and has_mnv3_in_blend:
-            models_used.insert(0, "PyTorch ImageDeepfakeNet v3 + ImageLiteMobileNetNet")
+            models_used.insert(0, "PyTorch ImageDeepfakeNet v4 (150 epochs, HGB+MLP) + ImageLiteMobileNetNet")
         else:
             models_used.insert(
                 0,
-                "PyTorch ImageDeepfakeNet v3 (Haywood+DimaDF+SMOGY+Ateeqq)"
+                "PyTorch ImageDeepfakeNet v4 (Haywood+DimaDF+SMOGY+Ateeqq)"
                 if used_trained_img_net
                 else (
                     "PyTorch ImageLiteMobileNetNet (MobileNetV3-Large Dual-Crop + Spectral)"
@@ -1087,6 +1107,9 @@ def analyze_audio_bytes(
                 if dsp_vec is None:
                     dsp_vec = extract_audio_dsp_features(samples, sr)
                 feat_s = l_scaler.transform([dsp_vec]).astype(np.float32)
+                z_clip = float(getattr(l_scaler, "_z_clip", 0.0) or 0.0)
+                if z_clip > 0.0:
+                    feat_s = np.clip(feat_s, -z_clip, z_clip).astype(np.float32)
                 with torch.inference_mode():
                     p_nn = float(torch.sigmoid(l_mlp(torch.tensor(feat_s, dtype=torch.float32))).item())
                 p_lr = float(l_lr.predict_proba(feat_s)[0][1])
@@ -1200,10 +1223,10 @@ def analyze_audio_bytes(
 
     models_used = ["88-dim LFCC & Spectral DSP"]
     if spoof_nn_prob is not None:
-        models_used.insert(0, "PyTorch AudioSpoofNet (48 epochs, Human vs ElevenLabs/TTS)")
+        models_used.insert(0, "PyTorch AudioSpoofNet (100 epochs, Human vs ElevenLabs/TTS)")
         models_used.insert(1, "Wav2Vec2-LA + 7-layer CNN (MelodyMachine)")
         if lfcc_fake_prob is not None:
-            models_used.insert(2, "PyTorch AudioLFCCNet (120 epochs, 88-dim LFCC ResidualMLP + LR)")
+            models_used.insert(2, "PyTorch AudioLFCCNet (160 epochs, 88-dim LFCC ResidualMLP + LR)")
     elif wav2vec_fake_prob is not None:
         models_used.insert(0, "HuggingFace Wav2Vec2-LA (MelodyMachine)")
     elif lfcc_fake_prob is not None:
@@ -1541,10 +1564,10 @@ def analyze_video_frames(
     if mean_vit_prob is not None:
         models_used.insert(
             0,
-            "PyTorch ImageDeepfakeNet v3 + ImageLiteMobileNetNet"
+            "PyTorch ImageDeepfakeNet v4 + ImageLiteMobileNetNet"
             if (vid_used_4bb and "ImageLiteMobileNetNet (MobileNetV3 + Spectral)" in vid_per_model_scores)
             else (
-                "PyTorch ImageDeepfakeNet v3 (4-Backbone Multi-Crop)"
+                "PyTorch ImageDeepfakeNet v4 (4-Backbone Multi-Crop)"
                 if vid_used_4bb
                 else (
                     "PyTorch ImageLiteMobileNetNet (MobileNetV3-Large Dual-Crop + Spectral)"

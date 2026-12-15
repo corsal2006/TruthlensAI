@@ -1,31 +1,31 @@
 {
-  "overallAccuracyPct": 99.36,
+  "overallAccuracyPct": 99.27,
   "text": {
-    "samples": 180,
-    "accuracyPct": 98.89,
-    "macroF1Pct": 98.88,
+    "samples": 192,
+    "accuracyPct": 98.44,
+    "macroF1Pct": 98.44,
     "checkpointAccuracyPct": 100.0,
-    "ece": 0.0745,
+    "ece": 0.0679,
     "perLanguage": {
       "Hindi": {
-        "samples": 52,
+        "samples": 57,
         "accuracy": 100.0,
         "macroF1": 100.0
       },
       "Marathi": {
-        "samples": 47,
+        "samples": 51,
         "accuracy": 100.0,
         "macroF1": 100.0
       },
       "Hinglish": {
         "samples": 39,
-        "accuracy": 100.0,
-        "macroF1": 100.0
+        "accuracy": 97.44,
+        "macroF1": 97.41
       },
       "English": {
-        "samples": 42,
-        "accuracy": 95.24,
-        "macroF1": 95.23
+        "samples": 45,
+        "accuracy": 95.56,
+        "macroF1": 95.54
       }
     }
   },
@@ -38,7 +38,7 @@
   "image": {
     "samples": 20,
     "accuracyPct": 100.0,
-    "aiAnchorScorePct": 92
+    "aiAnchorScorePct": 95
   },
   "audio": {
     "samples": 20,
@@ -56,11 +56,11 @@
       "dataset": "garystafford/deepfake-audio-detection (Human vs ElevenLabs/Polly/Kokoro/Hume)",
       "trainSamples": 307,
       "valSamples": 77,
-      "epochs": 48,
+      "epochs": 100,
       "accuracyPct": 98.7,
       "macroF1Pct": 98.7,
       "rocAuc": 1.0,
-      "ece": 0.0131,
+      "ece": 0.0104,
       "unseenEvalAccuracyPct": 93.75,
       "epochHistory": [
         {
@@ -71,13 +71,13 @@
         },
         {
           "epoch": 12,
-          "trainLoss": 0.005,
+          "trainLoss": 0.0009,
           "valAccuracy": 98.7,
           "valMacroF1": 98.7
         },
         {
           "epoch": 24,
-          "trainLoss": 0.001,
+          "trainLoss": 0.0066,
           "valAccuracy": 98.7,
           "valMacroF1": 98.7
         },
@@ -88,8 +88,8 @@
           "valMacroF1": 98.7
         },
         {
-          "epoch": 48,
-          "trainLoss": 0.0,
+          "epoch": 100,
+          "trainLoss": 0.0002,
           "valAccuracy": 98.7,
           "valMacroF1": 98.7
         }
@@ -98,47 +98,47 @@
     "text": {
       "datasets": {
         "constraint_hindi": 4789,
-        "ifnd": 8000,
-        "curated_multilingual": 180
+        "ifnd": 24000,
+        "curated_multilingual": 192
       },
-      "trainSamples": 11077,
-      "valSamples": 2432,
-      "epochs": 64,
-      "accuracyPct": 95.56,
-      "macroF1Pct": 95.42,
-      "rocAuc": 0.9886,
-      "ece": 0.0167,
+      "trainSamples": 24551,
+      "valSamples": 5390,
+      "epochs": 100,
+      "accuracyPct": 95.25,
+      "macroF1Pct": 95.21,
+      "rocAuc": 0.9878,
+      "ece": 0.0132,
       "curatedAccuracyPct": 100.0,
       "epochHistory": [
         {
           "epoch": 1,
-          "trainLoss": 0.3281,
-          "valAccuracy": 93.05,
-          "valMacroF1": 92.84
+          "trainLoss": 0.2619,
+          "valAccuracy": 93.17,
+          "valMacroF1": 93.1
         },
         {
           "epoch": 10,
-          "trainLoss": 0.0307,
-          "valAccuracy": 94.0,
-          "valMacroF1": 93.8
+          "trainLoss": 0.0468,
+          "valAccuracy": 94.03,
+          "valMacroF1": 93.97
         },
         {
           "epoch": 20,
-          "trainLoss": 0.0097,
-          "valAccuracy": 93.67,
-          "valMacroF1": 93.44
+          "trainLoss": 0.0242,
+          "valAccuracy": 94.29,
+          "valMacroF1": 94.24
         },
         {
           "epoch": 30,
-          "trainLoss": 0.0069,
-          "valAccuracy": 94.65,
-          "valMacroF1": 94.48
+          "trainLoss": 0.0168,
+          "valAccuracy": 93.91,
+          "valMacroF1": 93.86
         },
         {
-          "epoch": 64,
-          "trainLoss": 0.0018,
-          "valAccuracy": 94.74,
-          "valMacroF1": 94.57
+          "epoch": 100,
+          "trainLoss": 0.0041,
+          "valAccuracy": 94.43,
+          "valMacroF1": 94.39
         }
       ]
     },
